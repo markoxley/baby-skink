@@ -1,0 +1,45 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/cross_module/crossmod_helper.skink
+// Purpose: Helper module for the cross-module integration fixture. It
+//          deliberately exports a constant, enum, mutable global, type alias,
+//          struct type, and function so the main module proves that every module-qualified
+//          value category receives a collision-free C symbol.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module crossmod_helper
+
+pub const Base = 7
+
+pub enum Kind {
+    Alpha,
+    Beta,
+}
+
+pub var count: int = 2
+
+pub type Score = int
+
+pub struct Point {
+    x: int
+}
+
+// Twice is a trivial exported function used to verify qualified cross-module
+// function symbols alongside the data symbols above.
+pub fn Twice(n: int) -> int {
+    return n + n
+}
+
+// MakePoint returns a module-owned struct type so the importing fixture also
+// exercises qualified struct/type-alias resolution.
+pub fn MakePoint(x: Score) -> Point {
+    return Point{x: x}
+}

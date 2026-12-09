@@ -1,0 +1,29 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/match_statement.skink
+// Purpose: Compile-fail fixture: match statements are canonical Skink but have no ownership-aware C99 lowering yet, so baby-skink must report "match statements are not yet implemented in the C emitter" instead of approximating pattern dispatch.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Canonical Skink accepts this program with -check; the expected failure is
+// emitter-only.
+module main
+
+// main uses a canonically valid match statement with expression arms, which
+// is outside the C emitter subset; the compile failure occurs here. The arms
+// produce integer expressions so the canonical compiler's own backend accepts
+// the complete program as well as its parser and checker.
+fn main() {
+    x := 1
+    match x {
+        1 => 10,
+        _ => 20,
+    }
+}

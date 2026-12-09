@@ -1,0 +1,1 @@
+tests/compilefail/errorprop_callee_single_return.skink 30:5: ? requires a function that returns multiple values with error as the last

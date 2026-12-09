@@ -1,0 +1,1 @@
+tests/compilefail/match_expression.skink:20:10: error: match expressions is not yet implemented in the C emitter

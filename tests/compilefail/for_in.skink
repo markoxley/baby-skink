@@ -1,0 +1,27 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/for_in.skink
+// Purpose: Compile-fail fixture: for-in loops over ranges are canonical Skink, but baby-skink does not yet lower iterator protocol state to C99 and must report "for-in loops are not yet implemented in the C emitter".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Canonical Skink accepts this program with -check; using a range keeps the
+// fixture independent of unsupported slice or map iteration types.
+module main
+
+// main iterates a canonically valid range with for-in, which is outside the
+// C emitter subset; the compile failure occurs here.
+fn main() {
+    total := 0
+    for i in 0..3 {
+        total = total + i
+    }
+    println(total)
+}

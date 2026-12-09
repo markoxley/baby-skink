@@ -1,0 +1,23 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/exponentiation.skink
+// Purpose: Compile-fail fixture: the canonical ** exponentiation operator type-checks for integer operands, but baby-skink does not yet implement its width-correct integer power semantics in C99 and must report "exponentiation is not yet implemented in the C emitter".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Canonical Skink accepts this program; the expected failure is emitter-only.
+module main
+
+// main uses the canonically valid ** operator, which the C emitter cannot
+// yet lower; the compile failure occurs here.
+fn main() {
+    x := 2 ** 3
+    println(x)
+}

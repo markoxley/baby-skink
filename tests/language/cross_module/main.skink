@@ -1,0 +1,38 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/cross_module/main.skink
+// Purpose: Regression test for cross-module constants, payload-free enum
+//          variants, mutable globals, aliases, struct types, and function calls. Earlier lowering
+//          treated the module name as a value in field expressions, so these
+//          otherwise-valid programs failed with unresolved-identifier and
+//          missing-type diagnostics.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "crossmod_helper"
+import "std/io"
+
+// main mutates the exported global through its module-qualified field name
+// and verifies the exact result together with the exported constant, enum
+// variant, and function call.
+fn main() -> int {
+    crossmod_helper.count += crossmod_helper.Base
+    var score: crossmod_helper.Score = 4
+    point := crossmod_helper.MakePoint(score)
+    direct := crossmod_helper.Point{x: 5}
+    if crossmod_helper.Beta != 1 || crossmod_helper.count != 9 || crossmod_helper.Twice(1) != 2 || point.x != 4 || direct.x != 5 {
+        io.PrintLine("bad-cross-module")
+        return 1
+    }
+    io.PrintLine("cross-module-ok")
+    return 0
+}

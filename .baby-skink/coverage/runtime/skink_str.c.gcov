@@ -1,0 +1,342 @@
+        -:    0:Source:/home/mark/Projects/skink-lang/tools/baby-skink/runtime/core/skink_str.c
+        -:    0:Graph:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/skink_str.gcno
+        -:    0:Data:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/skink_str.gcda
+        -:    0:Runs:11
+        -:    1:/* Copyright 2026 Mark Oxley. All rights reserved.
+        -:    2: *
+        -:    3: * Project: baby-skink — MCU-targeting Skink compiler: reuses the
+        -:    4: *          canonical Skink resolver and type checker, lowers checked
+        -:    5: *          programs to portable C99, and links them with this modular
+        -:    6: *          board-specific runtime through the target's vendor toolchain.
+        -:    7: *
+        -:    8: * File:    runtime/core/skink_str.c
+        -:    9: * Purpose: Portable, platform-independent string implementation for the
+        -:   10: *          baby-skink runtime: length-carrying string operations shared
+        -:   11: *          by every target. All flash/RAM abstraction goes through
+        -:   12: *          skink_str_peek() (see skink_rt.h), so this file never needs
+        -:   13: *          to know whether a payload is in PROGMEM. Dynamic results
+        -:   14: *          (concat, itoa, sub-copy) are allocated via skink_rc_alloc() —
+        -:   15: *          never raw malloc — so embedded targets without a heap can
+        -:   16: *          substitute their own allocator.
+        -:   17: * Author:  Mark Oxley
+        -:   18: * Created: 2026
+        -:   19: *
+        -:   20: * SPDX-License-Identifier: MIT
+        -:   21: *
+        -:   22: * See the LICENSE file in the repository root for the full license text.
+        -:   23: *
+        -:   24: * Defensive notes: negative indices are clamped to 0; out-of-range
+        -:   25: * substring requests are clamped rather than panicking here (the
+        -:   26: * compiler's bounds-check pass is responsible for trapping semantics).
+        -:   27: */
+        -:   28:#include "../include/skink_rt.h"
+        -:   29:
+        -:   30:/* Wrap a RAM-resident literal as a borrowed SkinkStr. */
+function skink_str_lit called 247 returned 100% blocks executed 100%
+      247:   31:SkinkStr skink_str_lit(const char *p, int32_t n) {
+        -:   32:    SkinkStr s;
+      247:   33:    s.p = p;
+      247:   34:    s.n = n < 0 ? 0 : n;
+      247:   35:    s.own = 0u;
+      247:   36:    return s;
+        -:   37:}
+        -:   38:
+        -:   39:/* Wrap a flash-resident (PROGMEM) literal as a borrowed SkinkStr;
+        -:   40: * the negative length tag marks flash storage. */
+function skink_str_lit_pgm called 33 returned 100% blocks executed 100%
+       33:   41:SkinkStr skink_str_lit_pgm(const char *p, int32_t n) {
+        -:   42:    SkinkStr s;
+       33:   43:    s.p = p;
+        -:   44:    /* negative length marks flash storage; zero stays zero */
+       33:   45:    s.n = n > 0 ? -n : n;
+       33:   46:    s.own = 0u;
+       33:   47:    return s;
+        -:   48:}
+        -:   49:
+        -:   50:/* Logical byte length of a string regardless of storage. */
+function skink_str_len called 77 returned 100% blocks executed 100%
+       77:   51:int32_t skink_str_len(SkinkStr s) {
+       77:   52:    return skink_str_len_safe(s);
+call    0 returned 100%
+        -:   53:}
+        -:   54:
+        -:   55:/* Concatenate two strings into a freshly allocated owned copy;
+        -:   56: * empty results are the shared borrowed empty string. */
+function skink_str_concat called 122 returned 99% blocks executed 100%
+      122:   57:SkinkStr skink_str_concat(SkinkStr a, SkinkStr b) {
+      122:   58:    int32_t na = skink_str_len_safe(a);
+call    0 returned 100%
+      122:   59:    int32_t nb = skink_str_len_safe(b);
+call    0 returned 100%
+        -:   60:    SkinkStr r;
+      122:   61:    if (na > INT32_MAX - nb) {
+branch  0 taken 1% (fallthrough)
+branch  1 taken 99%
+        1:   62:        skink_panic_cstr("skink: string concatenation length overflow");
+call    0 returned 0%
+        -:   63:    }
+      121:   64:    if (na + nb <= 0) {
+branch  0 taken 9% (fallthrough)
+branch  1 taken 91%
+       11:   65:        r.p = "";
+       11:   66:        r.n = 0;
+       11:   67:        r.own = 0u;
+       11:   68:        return r;
+        -:   69:    }
+        -:   70:    /* skink_rc_alloc never returns NULL: allocation failure is fatal. */
+      110:   71:    char *buf = (char *)skink_rc_alloc((size_t)(na + nb));
+call    0 returned 100%
+      550:   72:    for (int32_t i = 0; i < na; i++) {
+branch  0 taken 80%
+branch  1 taken 20% (fallthrough)
+      440:   73:        buf[i] = (char)skink_str_peek(a, i);
+call    0 returned 100%
+        -:   74:    }
+      253:   75:    for (int32_t i = 0; i < nb; i++) {
+branch  0 taken 57%
+branch  1 taken 43% (fallthrough)
+      143:   76:        buf[na + i] = (char)skink_str_peek(b, i);
+call    0 returned 100%
+        -:   77:    }
+      110:   78:    r.p = buf;
+      110:   79:    r.n = na + nb;
+      110:   80:    r.own = 1u;
+      110:   81:    return r;
+        -:   82:}
+        -:   83:
+        -:   84:/* Shared itoa worker: writes digits into buf (caller-sized) and returns
+        -:   85: * a RAM-backed SkinkStr copy. buf must hold at least `width` bytes. */
+function skink_itoa_impl called 110 returned 100% blocks executed 100%
+      110:   86:static SkinkStr skink_itoa_impl(int64_t v, int32_t width) {
+        -:   87:    char tmp[24]; /* enough for -9223372036854775808 plus NUL-free pad */
+      110:   88:    int32_t pos = (int32_t)sizeof(tmp);
+        -:   89:    uint64_t mag;
+      110:   90:    int neg = 0;
+        -:   91:
+      110:   92:    if (v < 0) {
+branch  0 taken 50% (fallthrough)
+branch  1 taken 50%
+       55:   93:        neg = 1;
+        -:   94:        /* careful: -INT64_MIN is UB, so widen through unsigned */
+       55:   95:        mag = (uint64_t)(-(v + 1)) + 1u;
+        -:   96:    } else {
+       55:   97:        mag = (uint64_t)v;
+        -:   98:    }
+        -:   99:
+      110:  100:    if (mag == 0u) {
+branch  0 taken 20% (fallthrough)
+branch  1 taken 80%
+       22:  101:        tmp[--pos] = '0';
+        -:  102:    }
+      880:  103:    while (mag != 0u) {
+branch  0 taken 88%
+branch  1 taken 12% (fallthrough)
+      770:  104:        tmp[--pos] = (char)('0' + (int)(mag % 10u));
+      770:  105:        mag /= 10u;
+        -:  106:    }
+      110:  107:    if (neg) {
+branch  0 taken 50% (fallthrough)
+branch  1 taken 50%
+       55:  108:        tmp[--pos] = '-';
+        -:  109:    }
+        -:  110:
+      110:  111:    int32_t len = (int32_t)sizeof(tmp) - pos;
+        -:  112:    (void)width;
+        -:  113:    /* skink_rc_alloc never returns NULL: allocation failure is fatal. */
+      110:  114:    char *out = (char *)skink_rc_alloc((size_t)len);
+call    0 returned 100%
+      957:  115:    for (int32_t i = 0; i < len; i++) {
+branch  0 taken 89%
+branch  1 taken 11% (fallthrough)
+      847:  116:        out[i] = tmp[pos + i];
+        -:  117:    }
+        -:  118:    SkinkStr r;
+      110:  119:    r.p = out;
+      110:  120:    r.n = len;
+      110:  121:    r.own = 1u;
+      110:  122:    return r;
+        -:  123:}
+        -:  124:
+        -:  125:/* Decimal-format a 32-bit integer into an owned RAM string. */
+function skink_itoa called 66 returned 100% blocks executed 100%
+       66:  126:SkinkStr skink_itoa(int32_t v) {
+       66:  127:    return skink_itoa_impl((int64_t)v, 12);
+call    0 returned 100%
+        -:  128:}
+        -:  129:
+        -:  130:/* Decimal-format a 64-bit integer into an owned RAM string. */
+function skink_itoa64 called 44 returned 100% blocks executed 100%
+       44:  131:SkinkStr skink_itoa64(int64_t v) {
+       44:  132:    return skink_itoa_impl(v, 21);
+call    0 returned 100%
+        -:  133:}
+        -:  134:
+        -:  135:/* Content equality of two strings; returns 1 for equal, 0 otherwise. */
+function skink_str_eq called 66 returned 100% blocks executed 100%
+       66:  136:int32_t skink_str_eq(SkinkStr a, SkinkStr b) {
+       66:  137:    int32_t na = skink_str_len_safe(a);
+call    0 returned 100%
+       66:  138:    int32_t nb = skink_str_len_safe(b);
+call    0 returned 100%
+       66:  139:    if (na != nb) {
+branch  0 taken 17% (fallthrough)
+branch  1 taken 83%
+       11:  140:        return 0;
+        -:  141:    }
+      231:  142:    for (int32_t i = 0; i < na; i++) {
+branch  0 taken 81%
+branch  1 taken 19% (fallthrough)
+      187:  143:        if (skink_str_peek(a, i) != skink_str_peek(b, i)) {
+call    0 returned 100%
+call    1 returned 100%
+branch  2 taken 6% (fallthrough)
+branch  3 taken 94%
+       11:  144:            return 0;
+        -:  145:        }
+        -:  146:    }
+       44:  147:    return 1;
+        -:  148:}
+        -:  149:
+        -:  150:/* Owned substring copy of s[start:end]; indices are clamped into range.
+        -:  151: * A full-range substring of a RAM string aliases the source (retained)
+        -:  152: * instead of copying. */
+function skink_str_sub called 110 returned 100% blocks executed 100%
+      110:  153:SkinkStr skink_str_sub(SkinkStr s, int32_t start, int32_t end) {
+      110:  154:    int32_t n = skink_str_len_safe(s);
+call    0 returned 100%
+      110:  155:    if (start < 0) {
+branch  0 taken 10% (fallthrough)
+branch  1 taken 90%
+       11:  156:        start = 0;
+        -:  157:    }
+      110:  158:    if (end > n) {
+branch  0 taken 10% (fallthrough)
+branch  1 taken 90%
+       11:  159:        end = n;
+        -:  160:    }
+      110:  161:    if (end < start) {
+branch  0 taken 10% (fallthrough)
+branch  1 taken 90%
+       11:  162:        end = start;
+        -:  163:    }
+      110:  164:    int32_t len = end - start;
+        -:  165:    SkinkStr r;
+      110:  166:    if (len == 0) {
+branch  0 taken 20% (fallthrough)
+branch  1 taken 80%
+       22:  167:        r.p = "";
+       22:  168:        r.n = 0;
+       22:  169:        r.own = 0u;
+       22:  170:        return r;
+        -:  171:    }
+        -:  172:    /* When the source is RAM-resident and the range is the whole string,
+        -:  173:     * we can alias; retain first because substring results follow the
+        -:  174:     * same owned-result convention as other string-producing calls. */
+       88:  175:    if (s.n >= 0 && start == 0 && end == n) {
+branch  0 taken 88% (fallthrough)
+branch  1 taken 12%
+branch  2 taken 43% (fallthrough)
+branch  3 taken 57%
+branch  4 taken 67% (fallthrough)
+branch  5 taken 33%
+       22:  176:        return skink_str_retain(s);
+call    0 returned 100%
+        -:  177:    }
+        -:  178:    /* skink_rc_alloc never returns NULL: allocation failure is fatal. */
+       66:  179:    char *buf = (char *)skink_rc_alloc((size_t)len);
+call    0 returned 100%
+      341:  180:    for (int32_t i = 0; i < len; i++) {
+branch  0 taken 81%
+branch  1 taken 19% (fallthrough)
+      275:  181:        buf[i] = (char)skink_str_peek(s, start + i);
+call    0 returned 100%
+        -:  182:    }
+       66:  183:    r.p = buf;
+       66:  184:    r.n = len;
+       66:  185:    r.own = 1u;
+       66:  186:    return r;
+        -:  187:}
+        -:  188:
+        -:  189:/* One-byte substring of s at index i (owned). */
+function skink_str_char called 11 returned 100% blocks executed 100%
+       11:  190:SkinkStr skink_str_char(SkinkStr s, int32_t i) {
+       11:  191:    return skink_str_sub(s, i, i + 1);
+call    0 returned 100%
+        -:  192:}
+        -:  193:
+        -:  194:/* Bounds-checked byte read: panics when i is outside [0, len). */
+function skink_str_char_at called 24 returned 92% blocks executed 100%
+       24:  195:int32_t skink_str_char_at(SkinkStr s, int32_t i) {
+       24:  196:    int32_t n = skink_str_len_safe(s);
+call    0 returned 100%
+       24:  197:    if (i < 0 || i >= n) {
+branch  0 taken 96% (fallthrough)
+branch  1 taken 4%
+branch  2 taken 4% (fallthrough)
+branch  3 taken 96%
+        2:  198:        skink_panic_cstr("skink: string index out of range");
+call    0 returned 0%
+        -:  199:    }
+       22:  200:    return (int32_t)(uint8_t)skink_str_peek(s, i);
+call    0 returned 100%
+        -:  201:}
+        -:  202:
+        -:  203:/* Retain s's owned payload (if any) and return s unchanged. */
+function skink_str_retain called 77 returned 100% blocks executed 100%
+       77:  204:SkinkStr skink_str_retain(SkinkStr s) {
+       77:  205:    if (s.own != 0u && s.p != (const char *)0) {
+branch  0 taken 71% (fallthrough)
+branch  1 taken 29%
+branch  2 taken 80% (fallthrough)
+branch  3 taken 20%
+       44:  206:        skink_rc_retain((void *)s.p);
+call    0 returned 100%
+        -:  207:    }
+       77:  208:    return s;
+        -:  209:}
+        -:  210:
+        -:  211:/* Release s's owned payload (if any); borrowed strings are no-ops. */
+function skink_str_release called 374 returned 100% blocks executed 100%
+      374:  212:void skink_str_release(SkinkStr s) {
+      374:  213:    if (s.own != 0u && s.p != (const char *)0) {
+branch  0 taken 88% (fallthrough)
+branch  1 taken 12%
+branch  2 taken 97% (fallthrough)
+branch  3 taken 3%
+      319:  214:        skink_rc_release((void *)s.p);
+call    0 returned 100%
+        -:  215:    }
+      374:  216:}
+        -:  217:
+        -:  218:/* Assign src into *dst with retain-before-release aliasing safety;
+        -:  219: * returns src for expression embedding. A NULL destination is a no-op
+        -:  220: * sink: since no owner receives src, the function must not retain it. */
+function skink_str_assign called 33 returned 100% blocks executed 100%
+       33:  221:SkinkStr skink_str_assign(SkinkStr *dst, SkinkStr src) {
+       33:  222:    if (dst == (SkinkStr *)0) {
+branch  0 taken 33% (fallthrough)
+branch  1 taken 67%
+       11:  223:        return src;
+        -:  224:    }
+       22:  225:    src = skink_str_retain(src);
+call    0 returned 100%
+       22:  226:    skink_str_release(*dst);
+call    0 returned 100%
+       22:  227:    *dst = src;
+       22:  228:    return src;
+        -:  229:}
+        -:  230:
+        -:  231:/* move_assign consumes src's existing ownership instead of retaining it.
+        -:  232: * It is used when the source is a freshly-produced temporary that has no
+        -:  233: * other owner, notably string += in expression positions. */
+function skink_str_move_assign called 22 returned 100% blocks executed 100%
+       22:  234:SkinkStr skink_str_move_assign(SkinkStr *dst, SkinkStr src) {
+       22:  235:    if (dst != (SkinkStr *)0) {
+branch  0 taken 50% (fallthrough)
+branch  1 taken 50%
+       11:  236:        skink_str_release(*dst);
+call    0 returned 100%
+       11:  237:        *dst = src;
+        -:  238:    }
+       22:  239:    return src;
+        -:  240:}

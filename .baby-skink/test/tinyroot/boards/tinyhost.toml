@@ -1,0 +1,9 @@
+[identity]
+name = "tinyhost"
+extends = "host"
+arch = "host"
+family = "host"
+
+[resources]
+flash_bytes = 10
+ram_bytes = 10

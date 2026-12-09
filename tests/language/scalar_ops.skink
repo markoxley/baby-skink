@@ -1,0 +1,214 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/scalar_ops.skink
+// Purpose: Regression test for scalar arithmetic, bitwise operators, comparisons, numeric conversions, enum conversions, and string escape lowering.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for scalar arithmetic, bitwise operators, comparisons,
+// numeric conversions, enum conversions, and string escape lowering.
+module main
+
+import "std/io"
+import "std/str"
+
+// Mode is a payload-free enum used to verify simple enum arithmetic and
+// conversion behavior in both directions.
+enum Mode {
+    ModeZero
+    ModeOne
+    ModeTwo
+}
+
+// checkIntegerArithmetic covers signed and unsigned arithmetic, remainder,
+// unary operators, compound assignments, comparisons, narrow-width wrap
+// behavior, and safe mixed-sign comparisons against integer literals.
+fn checkIntegerArithmetic() -> int {
+    a := 17
+    b := 5
+    if a + b != 22 || a - b != 12 || a * b != 85 || a / b != 3 || a % b != 2 {
+        io.PrintLine("bad-int-arithmetic")
+        return 1
+    }
+    if -a != -17 || b != 5 || !(a > b) || a <= b {
+        io.PrintLine("bad-int-unary-compare")
+        return 1
+    }
+    a += 3
+    b *= 4
+    if a != 20 || b != 20 || a != b {
+        io.PrintLine("bad-int-compound")
+        return 1
+    }
+
+    var i8a int8 = 120
+    var i8b int8 = 7
+    if i8a + i8b != 127 || i8a - i8b != 113 {
+        io.PrintLine("bad-int8-arithmetic")
+        return 1
+    }
+    var u8 uint8 = 250
+    if u8 >> 1 != 125 || u8 << 1 != 244 {
+        io.PrintLine("bad-uint8-shift")
+        return 1
+    }
+    u8 += 3
+    if u8 != 253 {
+        io.PrintLine("bad-uint8-compound")
+        return 1
+    }
+
+    wide := int64(12345678901)
+    uwide := uint64(12345678901)
+    if wide + int64(9) != int64(12345678910) || uwide - uint64(1) != uint64(12345678900) {
+        io.PrintLine("bad-wide-arithmetic")
+        return 1
+    }
+    return 0
+}
+
+// checkBitwise covers bitwise and/or/xor/not, shifts, and their compound
+// assignment forms on integer values.
+fn checkBitwise() -> int {
+    x := 0x36
+    y := 0x1f
+    if (x & y) != 0x16 || (x | y) != 0x3f || (x ^ y) != 0x29 {
+        io.PrintLine("bad-bitwise")
+        return 1
+    }
+    if x << 2 != 0xd8 || x >> 1 != 0x1b {
+        io.PrintLine("bad-shift")
+        return 1
+    }
+    if ~0 != -1 {
+        io.PrintLine("bad-bitnot")
+        return 1
+    }
+    x &= 0x1e
+    x |= 0x21
+    x ^= 0x01
+    if x != 0x36 {
+        io.PrintLine("bad-bitwise-compound")
+        return 1
+    }
+    x <<= 1
+    x >>= 2
+    if x != 0x1b {
+        io.PrintLine("bad-shift-compound")
+        return 1
+    }
+    return 0
+}
+
+// checkConversions covers numeric conversions across widths and signs, bool
+// conversion, float conversion/truncation, and payload-free enum conversion.
+fn checkConversions() -> int {
+    var i16 int16 = int16(-300)
+    var u16 uint16 = uint16(65000)
+    var u8 uint8 = uint8(250)
+    if int(i16) != -300 || int(u16) != 65000 || int(u8) != 250 {
+        io.PrintLine("bad-int-conversion")
+        return 1
+    }
+    if int64(i16) != int64(-300) || uint32(u16) != uint32(65000) {
+        io.PrintLine("bad-width-conversion")
+        return 1
+    }
+    if !bool(1) || bool(0) || int(true) != 1 || int(false) != 0 {
+        io.PrintLine("bad-bool-conversion")
+        return 1
+    }
+
+    f := float(42)
+    if f != 42.0 || int(7.9) != 7 || int(-7.9) != -7 {
+        io.PrintLine("bad-float-conversion")
+        return 1
+    }
+    mode := Mode(2)
+    if mode != ModeTwo || int(mode) != 2 || Mode(0) != ModeZero {
+        io.PrintLine("bad-enum-conversion")
+        return 1
+    }
+    return 0
+}
+
+// checkFloatAndBoolean covers exact binary floating arithmetic that should
+// compare exactly, floating comparisons, and boolean logical operators.
+fn checkFloatAndBoolean() -> int {
+    f := 7.5
+    g := 2.5
+    if f + g != 10.0 || f - g != 5.0 || f * g != 18.75 || f / g != 3.0 {
+        io.PrintLine("bad-float-arithmetic")
+        return 1
+    }
+    if !(f > g) || f <= g || f == g {
+        io.PrintLine("bad-float-compare")
+        return 1
+    }
+    truth := true
+    if !(truth && f > g) || truth && g > f || !truth {
+        io.PrintLine("bad-boolean")
+        return 1
+    }
+    if (false || truth) != true || (true && false) != false {
+        io.PrintLine("bad-logical-result")
+        return 1
+    }
+    return 0
+}
+
+// checkStringEscapes verifies the canonical lexer escape set and the current
+// preservation of unknown escape spellings. Length checks inspect exact bytes
+// without requiring unsupported string indexing.
+fn checkStringEscapes() -> int {
+    escaped := "line\n\t\"quoted\"\\end\r\'"
+    if str.Len(escaped) != 20 {
+        io.PrintLine("bad-escape-length")
+        return 1
+    }
+    unknownHex := "\x41"
+    unknownUnicode := "\u0042"
+    if str.Len(unknownHex) != 4 || str.Len(unknownUnicode) != 6 {
+        io.PrintLine("bad-unknown-escape-length")
+        return 1
+    }
+    raw := `a\nb`
+    if str.Len(raw) != 4 || raw == "a\nb" {
+        io.PrintLine("bad-raw-string")
+        return 1
+    }
+    if escaped == "plain" || unknownHex != "\\x41" {
+        io.PrintLine("bad-string-equality")
+        return 1
+    }
+    return 0
+}
+
+// main sequences independent scalar groups so a failure identifies the first
+// incorrect semantic area while successful completion prints a stable marker.
+fn main() -> int {
+    if checkIntegerArithmetic() != 0 {
+        return 1
+    }
+    if checkBitwise() != 0 {
+        return 1
+    }
+    if checkConversions() != 0 {
+        return 1
+    }
+    if checkFloatAndBoolean() != 0 {
+        return 1
+    }
+    if checkStringEscapes() != 0 {
+        return 1
+    }
+    io.PrintLine("scalar-ops-ok")
+    return 0
+}

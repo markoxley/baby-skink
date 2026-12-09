@@ -1,0 +1,3 @@
+tests/compilefail/set_literal.skink 23:33: warning: unused variable "xs"
+tests/compilefail/set_literal.skink:23:5: error: sets are not yet implemented in the C emitter
+tests/compilefail/set_literal.skink:23:23: error: set literals is not yet implemented in the C emitter

@@ -1,0 +1,28 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/generic_method.skink
+// Purpose: Compile-fail fixture: generic methods are canonical Skink but have no monomorphization support in the C99 backend and must be rejected at declaration scanning time.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+struct Box {
+    fn Pick<T>(self: Box, x: T) -> T {
+        return x
+    }
+}
+
+// main only constructs the owner: declaration scanning alone must reject the
+// generic method before any call-site instantiation is considered.
+fn main() -> int {
+    b := Box{}
+    return 0
+}

@@ -1,0 +1,27 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/function_typed_parameter.skink
+// Purpose: Compile-fail fixture: fn(int) -> int is a canonical first-class function type in a parameter annotation, but baby-skink has no function-pointer representation or indirect-call ABI and must reject the parameter type rather than lowering it as a scalar or dropping the parameter.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The body is empty so signature lowering is the construct under test, not
+// an additional indirect-call expression.
+module main
+
+// apply declares a canonical function-typed parameter; the compile failure
+// occurs while lowering that parameter in the function signature.
+fn apply(f: fn(int) -> int) {
+}
+
+// main is empty because the parameter annotation must be rejected even when
+// apply is never called.
+fn main() {
+}

@@ -1,0 +1,24 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/pointer_operators.skink
+// Purpose: Compile-fail fixture: canonical address-of and dereference operators are outside the tracer subset because their object-lifetime and ownership semantics are not yet implemented in the C99 backend.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+// main uses both prefix pointer operators; each must produce an explicit
+// not-implemented diagnostic rather than a guessed C interpretation.
+fn main() -> int {
+    x := 1
+    p := &x
+    y := *p
+    return y
+}

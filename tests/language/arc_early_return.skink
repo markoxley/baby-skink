@@ -1,0 +1,115 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/arc_early_return.skink
+// Purpose: Regression test for ARC cleanup on nested early returns, including hit and miss paths through loops, switches, and nested blocks.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for ARC cleanup on nested early returns, including hit and
+// miss paths through loops, switches, and nested blocks.
+module main
+
+import "std/io"
+import "std/str"
+
+extern fn skink_rc_live() -> int
+
+// nestedLoopReturn returns from inside nested loop and switch blocks on the
+// hit path, while the miss path falls through every nested scope. Both paths
+// own several strings that must be released exactly once.
+fn nestedLoopReturn(hit: bool) -> string {
+    outer := str.Concat("out", "er")
+    for i := 0; i < 4; i = i + 1 {
+        loopValue := str.Concat("loop", "v")
+        if i == 1 {
+            inner := str.Concat("in", "ner")
+            switch i {
+            case 1:
+                switchValue := str.Concat("switch", "v")
+                if hit {
+                    leaf := str.Concat("leaf", "!")
+                    if str.Len(loopValue) == 5 && str.Len(inner) == 5 && str.Len(switchValue) == 7 {
+                        return leaf + "-hit"
+                    }
+                }
+                break
+            default:
+            }
+        }
+        if str.Len(loopValue) != 5 {
+            return str.Concat("bad", "-loop")
+        }
+    }
+    return outer + "-miss"
+}
+
+// conditionalReturn exercises early returns in both arms of nested if/else
+// blocks and verifies that values belonging to abandoned scopes do not leak.
+fn conditionalReturn(mode: int) -> string {
+    base := str.Concat("ba", "se")
+    if mode == 0 {
+        zero := str.Concat("ze", "ro")
+        if str.Len(base) == 4 {
+            return zero + "-path"
+        }
+        return str.Concat("zero", "-bad")
+    } else {
+        other := str.Concat("oth", "er")
+        if mode == 1 {
+            deep := str.Concat("de", "ep")
+            if str.Len(other) == 5 {
+                return deep + "-path"
+            }
+        }
+        return other + "-tail"
+    }
+    return base + "-unreachable"
+}
+
+// exercise checks the observable values for hit and miss control-flow paths.
+// Keeping the owned return temporaries inside this helper lets main use the
+// leak oracle after those temporaries have gone out of scope.
+fn exercise() -> int {
+    if nestedLoopReturn(true) != "leaf!-hit" {
+        io.PrintLine("bad-hit")
+        return 1
+    }
+    if nestedLoopReturn(false) != "outer-miss" {
+        io.PrintLine("bad-miss")
+        return 1
+    }
+    if conditionalReturn(0) != "zero-path" {
+        io.PrintLine("bad-zero")
+        return 1
+    }
+    if conditionalReturn(1) != "deep-path" {
+        io.PrintLine("bad-deep")
+        return 1
+    }
+    if conditionalReturn(2) != "other-tail" {
+        io.PrintLine("bad-tail")
+        return 1
+    }
+    return 0
+}
+
+// main runs the nested-return exercise and uses the host reference-count
+// oracle after every owned temporary produced by that exercise is out of scope.
+fn main() -> int {
+    if exercise() != 0 {
+        return 1
+    }
+    if skink_rc_live() != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("arc-early-return-ok")
+    return 0
+}

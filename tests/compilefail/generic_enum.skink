@@ -1,0 +1,29 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/generic_enum.skink
+// Purpose: Compile-fail fixture: the canonical frontend accepts generic enum declarations, but baby-skink supports only simple payload-free enums and must reject generic enums rather than guessing a tagged-union representation or type instantiation strategy.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// This fixture also uses a payload variant because realistic generic enums
+// need payloads; the generic-enum declaration diagnostic is emitted first.
+module main
+
+// Maybe is a canonical generic enum declaration; the compile failure occurs
+// here before baby-skink considers either variant representation.
+enum Maybe<T> {
+    Some(T)
+    None
+}
+
+// main is empty because declaration scanning alone must reject the generic
+// enum without needing a use site.
+fn main() {
+}

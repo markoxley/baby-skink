@@ -1,0 +1,455 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler emitting portable C99
+//          and linking through each board's direct vendor toolchain.
+//
+// File:    pkg/board_test.skink
+// Purpose: Unit tests for data-driven board profile discovery and loading:
+//          deterministic Boards ordering, bare-name and path-name lookup,
+//          extends-inheritance merging and child overrides, typed struct
+//          fields, open-ended capability/value/int/array accessors, flag
+//          joining, flashability, malformed TOML, validation failures,
+//          missing inheritance targets, self-inheritance, and depth-limited
+//          cyclic inheritance. Tests use isolated fixture trees beneath
+//          .baby-skink/unit-fixtures and restore BABY_SKINK_HOME after use.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module board_test
+
+import "std/fs"
+import "std/os"
+import "std/str"
+import "std/testing"
+import "pkg/board"
+
+const boardFixtureRoot = ".baby-skink/unit-fixtures"
+
+const baseBoardTOML = "[identity]\n" +
+    "name = \"base\"\n" +
+    "mcu = \"base-mcu\"\n" +
+    "arch = \"testarch\"\n" +
+    "family = \"testfam\"\n" +
+    "vendor = \"Base Vendor\"\n\n" +
+    "[resources]\n" +
+    "flash_bytes = 1024\n" +
+    "ram_bytes = 256\n" +
+    "eeprom_bytes = 64\n" +
+    "cpu_hz = 1000000\n\n" +
+    "[capabilities]\n" +
+    "threads = true\n" +
+    "float_fmt = false\n" +
+    "progmem = true\n" +
+    "no_std = true\n" +
+    "wifi = true\n\n" +
+    "[memory]\n" +
+    "pool_bytes = 128\n" +
+    "heap_bytes = 64\n" +
+    "stack_bytes = 32\n\n" +
+    "[toolchain]\n" +
+    "cc = \"base-cc\"\n" +
+    "cflags = [\"-O1\", \"-DBASE\"]\n" +
+    "ldflags = [\"-Lbase\"]\n\n" +
+    "[artifact]\n" +
+    "format = \"elf\"\n" +
+    "entry = \"main\"\n" +
+    "runtime_sources = [\"runtime/base.c\"]\n\n" +
+    "[flash]\n" +
+    "tool = \"baseflash\"\n" +
+    "command = \"base $PORT $OUT\"\n" +
+    "port = \"/dev/base\"\n\n" +
+    "[peripherals]\n" +
+    "uart_count = 2\n" +
+    "led_pin = 7\n\n" +
+    "[custom]\n" +
+    "inherited_string = \"base-value\"\n" +
+    "overridden = \"base\"\n" +
+    "inherited_int = 11\n" +
+    "overridden_int = 1\n" +
+    "inherited_array = [\"base-a\", \"base-b\"]\n"
+
+const childBoardTOML = "[identity]\n" +
+    "name = \"child\"\n" +
+    "extends = \"base\"\n" +
+    "vendor = \"Child Vendor\"\n\n" +
+    "[resources]\n" +
+    "ram_bytes = 512\n" +
+    "cpu_hz = 2000000\n\n" +
+    "[capabilities]\n" +
+    "threads = false\n" +
+    "float_fmt = true\n" +
+    "extra_cap = true\n\n" +
+    "[memory]\n" +
+    "stack_bytes = 48\n\n" +
+    "[toolchain]\n" +
+    "cc = \"child-cc\"\n" +
+    "cflags = [\"-O2\", \"-DCHILD\", \"-Wall\"]\n\n" +
+    "[artifact]\n" +
+    "format = \"hex\"\n" +
+    "entry = \"app_main\"\n" +
+    "runtime_sources = [\"runtime/child.c\", \"runtime/extra.c\"]\n\n" +
+    "[flash]\n" +
+    "tool = \"childflash\"\n" +
+    "command = \"flash $OUT $PORT\"\n" +
+    "port = \"/dev/child\"\n\n" +
+    "[peripherals]\n" +
+    "led_pin = 13\n\n" +
+    "[custom]\n" +
+    "overridden = \"child\"\n" +
+    "overridden_int = 22\n" +
+    "child_only = \"yes\"\n"
+
+const alphaBoardTOML = "[identity]\n" +
+    "name = \"alpha\"\n" +
+    "arch = \"testarch\"\n\n" +
+    "[toolchain]\n" +
+    "cc = \"cc\"\n\n" +
+    "[artifact]\n" +
+    "format = \"elf\"\n" +
+    "runtime_sources = [\"runtime.c\"]\n"
+
+// mkdirs creates every path segment in turn because fs.Mkdir is not recursive.
+fn mkdirs(p: string) {
+    cur := ""
+    if str.StartsWith(p, "/") {
+        cur = "/"
+    }
+    parts := str.Split(p, "/")
+    for i := 0; i < len(parts); i = i + 1 {
+        seg := parts[i]
+        if str.Len(seg) == 0 {
+            continue
+        }
+        if str.Equal(cur, "/") || str.Len(cur) == 0 {
+            cur = cur + seg
+        } else {
+            cur = cur + "/" + seg
+        }
+        fs.Mkdir(cur)
+    }
+}
+
+// removeTree best-effort deletes a fixture tree using only std/fs operations.
+fn removeTree(path: string) {
+    if !fs.Exists(path) {
+        return
+    }
+    entries, err := fs.ReadDir(path)
+    if err.message == "" {
+        for i := 0; i < len(entries); i = i + 1 {
+            removeTree(path + "/" + entries[i].Name)
+        }
+    }
+    fs.Remove(path)
+}
+
+// writeFixture writes one fixture file and records a test failure if the write fails.
+fn writeFixture(path: string, content: string) {
+    err := fs.WriteAll(path, content)
+    testing.AssertEqualString("", err.message, "write fixture " + path)
+}
+
+// restoreHome restores BABY_SKINK_HOME to the value observed before a test.
+fn restoreHome(saved: string) {
+    if str.Len(saved) > 0 {
+        os.Setenv("BABY_SKINK_HOME", saved)
+    } else {
+        os.Unsetenv("BABY_SKINK_HOME")
+    }
+}
+
+// prepareHome creates a fresh uniquely named fixture home containing a boards directory.
+fn prepareHome(name: string) -> string {
+    home := boardFixtureRoot + "/" + name
+    removeTree(home)
+    mkdirs(home + "/boards")
+    return home
+}
+
+// setupInheritanceFixture writes the base/child inheritance tree and two extra boards.
+fn setupInheritanceFixture(home: string) {
+    mkdirs(home + "/boards/family")
+    writeFixture(home + "/boards/family/base.toml", baseBoardTOML)
+    writeFixture(home + "/boards/family/child.toml", childBoardTOML)
+    writeFixture(home + "/boards/alpha.toml", alphaBoardTOML)
+    writeFixture(home + "/boards/zeta.toml", str.Replace(alphaBoardTOML, "name = \"alpha\"", "name = \"zeta\""))
+}
+
+// assertLoadError asserts that loading name fails with an error containing needle.
+fn assertLoadError(name: string, needle: string, msg: string) {
+    _, err := board.Load(name)
+    testing.AssertTrue(str.Len(err) > 0, msg + ": load must fail")
+    testing.AssertContains(err, needle, msg)
+}
+
+// TestBoardsDiscoveryAndSorting verifies recursive TOML discovery, canonical
+// relative board ids, and deterministic lexicographic ordering.
+pub fn TestBoardsDiscoveryAndSorting() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    home := prepareHome("board-discovery")
+    setupInheritanceFixture(home)
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", home), "set fixture BABY_SKINK_HOME")
+
+    boards := board.Boards()
+    testing.AssertEqualInt(4, len(boards), "all fixture TOML files discovered once")
+    testing.AssertEqualString("alpha", boards[0], "first board sorted")
+    testing.AssertEqualString("family/base", boards[1], "nested base id strips root and suffix")
+    testing.AssertEqualString("family/child", boards[2], "nested child id strips root and suffix")
+    testing.AssertEqualString("zeta", boards[3], "last board sorted")
+
+    restoreHome(saved)
+    removeTree(home)
+}
+
+// TestLoadBareAndPathNames verifies that Load accepts both a bare basename
+// and the canonical boards-relative path form for the same profile.
+pub fn TestLoadBareAndPathNames() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    home := prepareHome("board-load-names")
+    setupInheritanceFixture(home)
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", home), "set fixture BABY_SKINK_HOME")
+
+    bare, bareErr := board.Load("child")
+    testing.AssertEqualString("", bareErr, "bare child load succeeds")
+    testing.AssertEqualString("child", bare.Name, "bare child identity")
+    testing.AssertEqualString("family/child", bare.Path, "bare child canonical path")
+    testing.AssertTrue(str.EndsWith(bare.File, "/boards/family/child.toml"), "bare child file location")
+
+    pathed, pathErr := board.Load("family/child")
+    testing.AssertEqualString("", pathErr, "path child load succeeds")
+    testing.AssertEqualString(bare.Name, pathed.Name, "bare and path names resolve same identity")
+    testing.AssertEqualString(bare.Path, pathed.Path, "bare and path names resolve same canonical path")
+    testing.AssertEqualString(bare.File, pathed.File, "bare and path names resolve same file")
+
+    _, missingErr := board.Load("definitely-not-a-board")
+    testing.AssertContains(missingErr, "unknown board: definitely-not-a-board", "unknown board diagnostic")
+
+    restoreHome(saved)
+    removeTree(home)
+}
+
+// TestLoadInheritanceMergeAndAccessors verifies base-first inheritance: child
+// keys override base keys, absent child keys are inherited, arrays replace
+// rather than concatenate, typed Board fields are materialized, and the public
+// capability/value/int/array/flags/flashable accessors expose merged data.
+pub fn TestLoadInheritanceMergeAndAccessors() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    home := prepareHome("board-inheritance")
+    setupInheritanceFixture(home)
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", home), "set fixture BABY_SKINK_HOME")
+
+    b, err := board.Load("family/child")
+    testing.AssertEqualString("", err, "inheriting board load succeeds")
+
+    testing.AssertEqualString("child", b.Name, "child identity name wins")
+    testing.AssertEqualString("base", b.Extends, "extends provenance retained")
+    testing.AssertEqualString("base-mcu", b.MCU, "mcu inherited from base")
+    testing.AssertEqualString("testarch", b.Arch, "arch inherited from base")
+    testing.AssertEqualString("testfam", b.Family, "family inherited from base")
+    testing.AssertEqualString("Child Vendor", b.Vendor, "vendor overridden by child")
+
+    testing.AssertEqualInt(1024, b.FlashBytes, "flash inherited")
+    testing.AssertEqualInt(512, b.RAMBytes, "ram overridden")
+    testing.AssertEqualInt(64, b.EEPROMBytes, "eeprom inherited")
+    testing.AssertEqualInt(2000000, b.CPUHz, "cpu frequency overridden")
+
+    testing.AssertFalse(b.Threads, "threads overridden false")
+    testing.AssertTrue(b.FloatFmt, "float_fmt overridden true")
+    testing.AssertTrue(b.Progmem, "progmem inherited true")
+    testing.AssertTrue(b.NoStd, "no_std inherited true")
+
+    testing.AssertEqualInt(128, b.PoolBytes, "pool inherited")
+    testing.AssertEqualInt(64, b.HeapBytes, "heap inherited")
+    testing.AssertEqualInt(48, b.StackBytes, "stack overridden")
+
+    testing.AssertEqualString("child-cc", b.CC, "compiler overridden")
+    testing.AssertEqualInt(3, len(b.CFlags), "child cflags replace base array")
+    testing.AssertEqualString("-O2", b.CFlags[0], "first child compile flag")
+    testing.AssertEqualString("-DCHILD", b.CFlags[1], "second child compile flag")
+    testing.AssertEqualString("-Wall", b.CFlags[2], "third child compile flag")
+    testing.AssertEqualInt(1, len(b.LDFlags), "ldflags inherited as one array element")
+    testing.AssertEqualString("-Lbase", b.LDFlags[0], "inherited link flag")
+    testing.AssertEqualString("-O2 -DCHILD -Wall", board.CFlagsString(b), "CFlagsString joins with spaces")
+    testing.AssertEqualString("-Lbase", board.LDFlagsString(b), "LDFlagsString joins inherited flags")
+
+    testing.AssertEqualString("hex", b.ArtifactFormat, "artifact format overridden")
+    testing.AssertEqualString("app_main", b.Entry, "entry overridden")
+    testing.AssertEqualInt(2, len(b.RuntimeSources), "runtime sources overridden as complete array")
+    testing.AssertEqualString("runtime/child.c", b.RuntimeSources[0], "first runtime source")
+    testing.AssertEqualString("runtime/extra.c", b.RuntimeSources[1], "second runtime source")
+
+    testing.AssertEqualString("childflash", b.FlashTool, "flash tool overridden")
+    testing.AssertEqualString("flash $OUT $PORT", b.FlashCommand, "flash command overridden")
+    testing.AssertEqualString("/dev/child", b.FlashPort, "flash port overridden")
+    testing.AssertTrue(board.Flashable(b), "board with flash tool is flashable")
+
+    testing.AssertFalse(board.Capability(b, "threads"), "open capability accessor sees overridden false")
+    testing.AssertTrue(board.Capability(b, "float_fmt"), "capability accessor sees overridden true")
+    testing.AssertTrue(board.Capability(b, "wifi"), "capability accessor sees inherited open-ended key")
+    testing.AssertTrue(board.Capability(b, "extra_cap"), "capability accessor sees child-only key")
+    testing.AssertFalse(board.Capability(b, "missing_cap"), "missing capability defaults false")
+
+    testing.AssertEqualString("child", board.Value(b, "custom.overridden", "?"), "raw custom value overridden")
+    testing.AssertEqualString("base-value", board.Value(b, "custom.inherited_string", "?"), "raw custom value inherited")
+    testing.AssertEqualString("yes", board.Value(b, "custom.child_only", "?"), "raw child-only value")
+    testing.AssertEqualString("fallback", board.Value(b, "custom.missing", "fallback"), "Value default for missing key")
+    testing.AssertEqualInt(11, board.IntValue(b, "custom.inherited_int", -1), "integer value inherited")
+    testing.AssertEqualInt(22, board.IntValue(b, "custom.overridden_int", -1), "integer value overridden")
+    testing.AssertEqualInt(2, board.IntValue(b, "peripherals.uart_count", -1), "integer peripheral inherited")
+    testing.AssertEqualInt(13, board.IntValue(b, "peripherals.led_pin", -1), "integer peripheral overridden")
+    testing.AssertEqualInt(-1, board.IntValue(b, "custom.no_such_int", -1), "IntValue default for missing key")
+
+    arr := board.ArrayValue(b, "custom.inherited_array")
+    testing.AssertEqualInt(2, len(arr), "inherited array length")
+    testing.AssertEqualString("base-a", arr[0], "inherited array first element")
+    testing.AssertEqualString("base-b", arr[1], "inherited array second element")
+    testing.AssertEqualInt(0, len(board.ArrayValue(b, "custom.no_such_array")), "ArrayValue empty for missing key")
+
+    restoreHome(saved)
+    removeTree(home)
+}
+
+// TestMalformedTOML verifies parser failures are wrapped with the board file
+// path and returned as load errors rather than panicking or being ignored.
+pub fn TestMalformedTOML() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    home := prepareHome("board-malformed")
+    writeFixture(home + "/boards/bad.toml", "this line has no equals sign\n")
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", home), "set fixture BABY_SKINK_HOME")
+
+    _, err := board.Load("bad")
+    testing.AssertTrue(str.Len(err) > 0, "malformed board must fail")
+    testing.AssertContains(err, "malformed TOML in", "malformed error is path-wrapped")
+    testing.AssertContains(err, "expected '=' after key", "parser detail retained")
+
+    restoreHome(saved)
+    removeTree(home)
+}
+
+// TestValidationFailures verifies required-key and value validation for
+// merged profiles before any Board is materialized.
+pub fn TestValidationFailures() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    home := prepareHome("board-validation")
+
+    writeFixture(home + "/boards/missing-name.toml",
+        "[identity]\narch = \"testarch\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/empty-name.toml",
+        "[identity]\nname = \"\"\narch = \"testarch\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/missing-cc.toml",
+        "[identity]\nname = \"missing-cc\"\narch = \"testarch\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/empty-cc.toml",
+        "[identity]\nname = \"empty-cc\"\narch = \"testarch\"\n[toolchain]\ncc = \"\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/missing-format.toml",
+        "[identity]\nname = \"missing-format\"\narch = \"testarch\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/bad-format.toml",
+        "[identity]\nname = \"bad-format\"\narch = \"testarch\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"eeprom\"\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/bad-entry.toml",
+        "[identity]\nname = \"bad-entry\"\narch = \"testarch\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nentry = \"reset\"\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/empty-runtime.toml",
+        "[identity]\nname = \"empty-runtime\"\narch = \"testarch\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nruntime_sources = []\n")
+    writeFixture(home + "/boards/empty-arch.toml",
+        "[identity]\nname = \"empty-arch\"\narch = \"\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/bad-flash.toml",
+        "[identity]\nname = \"bad-flash\"\narch = \"testarch\"\n[resources]\nflash_bytes = 0\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n")
+    writeFixture(home + "/boards/bad-ram.toml",
+        "[identity]\nname = \"bad-ram\"\narch = \"testarch\"\n[resources]\nram_bytes = -1\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n")
+
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", home), "set fixture BABY_SKINK_HOME")
+    assertLoadError("missing-name", "missing required key: identity.name", "missing identity.name rejected")
+    assertLoadError("empty-name", "identity.name must not be empty", "empty identity.name rejected")
+    assertLoadError("missing-cc", "missing required key: toolchain.cc", "missing toolchain.cc rejected")
+    assertLoadError("empty-cc", "toolchain.cc must not be empty", "empty toolchain.cc rejected")
+    assertLoadError("missing-format", "missing required key: artifact.format", "missing artifact format rejected")
+    assertLoadError("bad-format", "artifact.format must be one of elf, hex, or bin", "invalid artifact format rejected")
+    assertLoadError("bad-entry", "artifact.entry must be main or app_main", "invalid entry rejected")
+    assertLoadError("empty-runtime", "artifact.runtime_sources must not be empty", "empty runtime source list rejected")
+    assertLoadError("empty-arch", "identity.arch must not be empty", "empty arch rejected")
+    assertLoadError("bad-flash", "resources.flash_bytes must be a positive integer", "nonpositive flash size rejected")
+    assertLoadError("bad-ram", "resources.ram_bytes must be a positive integer", "negative ram size rejected")
+
+    restoreHome(saved)
+    removeTree(home)
+}
+
+// TestMinimalBoardDefaults verifies a valid minimal profile receives the
+// documented optional-value defaults and is not flashable without flash.tool.
+pub fn TestMinimalBoardDefaults() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    home := prepareHome("board-minimal")
+    writeFixture(home + "/boards/minimal.toml",
+        "[identity]\nname = \"minimal\"\narch = \"testarch\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n")
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", home), "set fixture BABY_SKINK_HOME")
+
+    b, err := board.Load("minimal")
+    testing.AssertEqualString("", err, "minimal board load succeeds")
+    testing.AssertEqualString("minimal", b.Name, "minimal identity")
+    testing.AssertEqualString("main", b.Entry, "entry defaults to main")
+    testing.AssertEqualInt(0, b.FlashBytes, "missing flash size defaults zero")
+    testing.AssertEqualInt(0, b.RAMBytes, "missing ram size defaults zero")
+    testing.AssertFalse(b.Threads, "missing threads capability defaults false")
+    testing.AssertFalse(b.FloatFmt, "missing float capability defaults false")
+    testing.AssertEqualInt(0, len(b.CFlags), "missing cflags defaults empty")
+    testing.AssertEqualInt(0, len(b.LDFlags), "missing ldflags defaults empty")
+    testing.AssertEqualInt(1, len(b.RuntimeSources), "one runtime source loaded")
+    testing.AssertFalse(board.Flashable(b), "board without flash tool is not flashable")
+    testing.AssertEqualString("", board.CFlagsString(b), "empty cflags join to empty string")
+
+    restoreHome(saved)
+    removeTree(home)
+}
+
+// TestInheritanceFailures verifies unknown inheritance targets, direct
+// self-inheritance, and cyclic chains are reported as load errors.
+pub fn TestInheritanceFailures() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    home := prepareHome("board-inheritance-errors")
+
+    validTail := "arch = \"testarch\"\n[toolchain]\ncc = \"cc\"\n[artifact]\nformat = \"elf\"\nruntime_sources = [\"runtime.c\"]\n"
+    writeFixture(home + "/boards/missing-base.toml", "[identity]\nname = \"missing-base\"\nextends = \"absent\"\n" + validTail)
+    writeFixture(home + "/boards/self.toml", "[identity]\nname = \"self\"\nextends = \"self\"\n" + validTail)
+    writeFixture(home + "/boards/cycle-a.toml", "[identity]\nname = \"cycle-a\"\nextends = \"cycle-b\"\n" + validTail)
+    writeFixture(home + "/boards/cycle-b.toml", "[identity]\nname = \"cycle-b\"\nextends = \"cycle-a\"\n" + validTail)
+
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", home), "set fixture BABY_SKINK_HOME")
+    assertLoadError("missing-base", "extends unknown board: absent", "missing extends target rejected")
+    assertLoadError("self", "board cannot extend itself", "self inheritance rejected")
+    assertLoadError("cycle-a", "inheritance chain too deep", "cyclic inheritance depth-limited")
+    assertLoadError("cycle-b", "inheritance chain too deep", "reverse cyclic inheritance depth-limited")
+
+    restoreHome(saved)
+    removeTree(home)
+}
+
+// TestBoardsEmptyWhenRootMissing verifies discovery and load failure behavior
+// when BABY_SKINK_HOME points at a non-existent tree.
+pub fn TestBoardsEmptyWhenRootMissing() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    home := boardFixtureRoot + "/board-missing-home"
+    removeTree(home)
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", home), "set missing BABY_SKINK_HOME")
+
+    testing.AssertEqualInt(0, len(board.Boards()), "missing boards root discovers no boards")
+    _, err := board.Load("anything")
+    testing.AssertContains(err, "unknown board: anything", "missing root produces unknown-board error")
+
+    restoreHome(saved)
+    removeTree(home)
+}
+
+// TestInternalBoardHelpers covers private boundary branches that cannot be
+// reached through the public board-loading API: the cwd-relative boards root
+// fallback and the read-error path inside parseFile.
+pub fn TestInternalBoardHelpers() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    testing.AssertTrue(os.Unsetenv("BABY_SKINK_HOME"), "unset BABY_SKINK_HOME")
+    testing.AssertEqualString("boards", board.boardsRoot(), "missing environment uses relative boards root")
+    restoreHome(saved)
+
+    _, err := board.parseFile("/definitely/missing/baby-skink-board.toml")
+    testing.AssertContains(err, "cannot read board file", "parseFile reports file read failure")
+}

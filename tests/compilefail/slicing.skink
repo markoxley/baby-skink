@@ -1,0 +1,24 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/slicing.skink
+// Purpose: Compile-fail fixture: slicing is canonical Skink and this string slice type-checks in the hosted compiler, but slice expressions are outside baby-skink's C emitter subset and must produce "slicing is not yet implemented in the C emitter".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// String slicing avoids slice/array declarations so the emitter diagnostic is
+// specific to the slice expression.
+module main
+
+// main slices a string literal, a canonically valid slice expression that
+// the C emitter cannot yet lower; the compile failure occurs here.
+fn main() {
+    x := "abcdef"[1:4]
+    println(x)
+}

@@ -1,0 +1,26 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/const_string.skink
+// Purpose: Compile-fail fixture: string constants are canonical Skink module constants, but baby-skink currently lowers only payload-free integer constants to object-like C macros and must reject a string initializer rather than replacing it with zero or a dangling pointer.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The constant is intentionally unused: declaration processing alone must be
+// enough to reject the unsupported initializer form.
+module main
+
+// Greeting is a canonical string constant; the compile failure occurs at
+// this declaration because the C emitter only supports integer constants.
+const Greeting = "hello"
+
+// main is empty so no constant-reference diagnostic obscures the
+// declaration-level failure under test.
+fn main() {
+}

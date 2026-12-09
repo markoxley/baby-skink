@@ -1,0 +1,1 @@
+tests/compilefail/ternary_expression.skink:21:15: error: if expressions is not yet implemented in the C emitter

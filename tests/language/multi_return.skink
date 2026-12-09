@@ -1,0 +1,108 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/multi_return.skink
+// Purpose: Regression test for multi-return functions: tuple destructuring, ? propagation, tuple assignment/swaps, blank identifiers, and tuple-valued expressions, with ARC leak checking.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/io"
+import "std/errors"
+
+extern fn skink_rc_live() -> int
+
+// pick returns a value/error pair selected by fail.
+fn pick(fail: bool) -> (int, errors.Error) {
+    if fail {
+        return 0, errors.New("bad")
+    }
+    return 42, errors.None()
+}
+
+// triple returns a three-element tuple including an owned string.
+fn triple() -> (int, string, errors.Error) {
+    word := "tri" + "ple"
+    return 3, word, errors.None()
+}
+
+// pass forwards pick's multi-return result unchanged.
+fn pass(fail: bool) -> (int, errors.Error) {
+    return pick(fail)
+}
+
+// use destructures pick with ?, transforming the success value.
+fn use(fail: bool) -> (int, errors.Error) {
+    v := pick(fail)?
+    return v + 1, errors.None()
+}
+
+// exercise covers destructuring, propagation, tuple swaps, blank
+// identifiers, and tuple-valued expressions; non-zero on mismatch.
+fn exercise() -> int {
+    v, err := use(false)
+    if err != nil || v != 43 {
+        io.PrintLine("bad-multi")
+        return 1
+    }
+    bad, err2 := use(true)
+    if err2 == nil || bad != 0 {
+        io.PrintLine("bad-prop")
+        return 1
+    }
+    a, b := 1, 2
+    a, b = b, a
+    if a != 2 || b != 1 {
+        io.PrintLine("bad-swap")
+        return 1
+    }
+    pv, perr := pass(false)
+    if perr != nil || pv != 42 {
+        io.PrintLine("bad-pass")
+        return 1
+    }
+    _, qerr := pass(true)
+    if qerr == nil {
+        io.PrintLine("bad-blank")
+        return 1
+    }
+    x := "left" + "x"
+    y := "right" + "y"
+    x, y = y, x
+    if x != "righty" || y != "leftx" {
+        io.PrintLine("bad-string-swap")
+        return 1
+    }
+    tn, tw, terr := triple()
+    if tn != 3 || tw != "triple" || terr != nil {
+        io.PrintLine("bad-triple")
+        return 1
+    }
+    tup := (5, 6)
+    tu, tv := tup
+    if tu != 5 || tv != 6 {
+        io.PrintLine("bad-tuple-expr")
+        return 1
+    }
+    return 0
+}
+
+// main runs the exercise and fails if any owned tuple element leaks.
+fn main() -> int {
+    if exercise() != 0 {
+        return 1
+    }
+    if skink_rc_live() != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("multi-ok")
+    return 0
+}

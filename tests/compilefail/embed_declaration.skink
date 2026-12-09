@@ -1,0 +1,25 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/embed_declaration.skink
+// Purpose: Compile-fail fixture: embed declarations are canonical Skink for baking a source-confined directory into a program, but baby-skink has no embedded-filesystem image format or runtime lookup ABI and must reject the declaration rather than silently omitting embedded assets.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The path "." stays inside the declaring source directory, so this passes
+// the canonical checker confinement rule and fails only in baby-skink.
+module main
+
+// Embed the declaring directory canonically; baby-skink must reject this
+// top-level declaration because embedded assets are outside its runtime subset.
+embed "."
+
+// main is empty because declaration processing alone must diagnose embed.
+fn main() {
+}

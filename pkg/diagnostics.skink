@@ -1,0 +1,40 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/diagnostics.skink
+// Purpose: Shared diagnostic formatting for baby-skink in a stable, testable form.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// diagnostics.skink — shared diagnostic formatting for baby-skink.
+module diagnostics
+
+import "std/strconv"
+
+// At formats a source-positioned diagnostic in a stable, testable form.
+pub fn At(file: string, line: int, col: int, code: string, message: string) -> string {
+    pos := file
+    if line > 0 {
+        pos = pos + ":" + strconv.Itoa(line)
+        if col > 0 {
+            pos = pos + ":" + strconv.Itoa(col)
+        }
+    }
+    return pos + ": error[" + code + "]: " + message
+}
+
+// Plain formats a diagnostic without source position.
+pub fn Plain(code: string, message: string) -> string {
+    return "error[" + code + "]: " + message
+}
+
+// RequireCap formats the standard board-capability diagnostic.
+pub fn RequireCap(file: string, line: int, col: int, feature: string, cap: string, board: string) -> string {
+    return At(file, line, col, "B102", feature + " requires capability `" + cap + "` (not provided by board `" + board + "`)")
+}

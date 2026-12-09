@@ -1,0 +1,81 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/babyhome.skink
+// Purpose: Locate baby-skink's runtime/board/module home directory (BABY_SKINK_HOME).
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// babyhome.skink — locate baby-skink's runtime/board/module home directory.
+module babyhome
+
+import "std/os"
+import "std/str"
+import "std/libc"
+
+// readlink is the libc readlink(2) used to resolve /proc/self/exe.
+extern fn readlink(path: string, buf: string, size: int64) -> int64
+
+// dirOf returns the directory portion of path (like dirname(1)),
+// handling root-relative and bare filenames.
+fn dirOf(path: string) -> string {
+    i := str.LastIndexOf(path, "/")
+    if i < 0 {
+        return "."
+    }
+    if i == 0 {
+        return "/"
+    }
+    return str.Substr(path, 0, i)
+}
+
+// procExe returns the canonical executable path on Linux hosts. The buffer
+// is zero-initialized because readlink does not append a NUL byte.
+fn procExe() -> string {
+    buf := libc.calloc(1, 4096)
+    n := readlink("/proc/self/exe", buf, 4095)
+    if n <= 0 {
+        libc.free(buf)
+        return ""
+    }
+    return buf
+}
+
+// rootFrom selects an installation root from an already-resolved executable
+// path and process arguments. Keeping this policy separate from procExe makes
+// the non-Linux fallback branches directly testable instead of depending on
+// the host's /proc implementation.
+fn rootFrom(exe: string, args: []string) -> string {
+    if str.Len(exe) > 0 {
+        return dirOf(exe)
+    }
+    if len(args) > 0 && str.Contains(args[0], "/") {
+        return dirOf(args[0])
+    }
+    return "."
+}
+
+// Root returns the baby-skink installation/project root. BABY_SKINK_HOME is
+// authoritative; otherwise the canonical executable path is used so launching
+// through PATH or a symlink still finds the matching boards/runtime/home
+// directories. The argv[0] and current-directory forms remain fallbacks for
+// non-Linux hosts.
+pub fn Root() -> string {
+    home := os.Getenv("BABY_SKINK_HOME")
+    if str.Len(home) > 0 {
+        return home
+    }
+    return rootFrom(procExe(), os.Args())
+}
+
+// ModuleHome returns the resolver home containing baby-skink's mcu/ and
+// no-std std/ overlay modules.
+pub fn ModuleHome() -> string {
+    return Root() + "/home"
+}

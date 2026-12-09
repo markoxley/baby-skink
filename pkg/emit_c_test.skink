@@ -1,0 +1,2032 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/emit_c_test.skink
+// Purpose: Unit tests for the C99 emitter (pkg/emit_c). End-to-end tests
+//          drive frontend.Load plus EmitProgram with a manually constructed
+//          host Target and assert on the generated C translation unit
+//          (prototypes, tuple structs, method symbols, ARC helper patterns)
+//          as well as the diagnostics returned for unsupported constructs
+//          (chan, missing entry functions, unsupported target entries, and
+//          std imports on noStd targets), target entry/PROGMEM modes, MCU
+//          peripheral metadata enforcement, scalar/wide print lowering,
+//          cross-module imports and aliases, panic/extern emission, and the
+//          supported-language corpus. Additional tests directly cover
+//          the emitter's pure internal helper functions (sanitize, unqual,
+//          hasDot, lastPathSegment, isLocalPath, escapeC, floatLitC, and
+//          parseUInt64Literal), including their error returns.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module emit_c_test
+
+import "std/testing"
+import "std/os"
+import "std/fs"
+import "std/str"
+import "std/libc"
+import "std/ast"
+import "std/checker"
+import "pkg/babyhome"
+import "pkg/frontend"
+import "pkg/emit_c"
+
+// readlink is the raw libc entry point used to discover the canonical test
+// binary path. It is redeclared here (as in pkg/babyhome) because extern
+// declarations are module-local in Skink.
+extern fn readlink(path: string, buf: string, size: int64) -> int64
+
+// dirOf returns the directory portion of a slash-separated path, mirroring
+// the unexported helper in pkg/babyhome. Test modules cannot share private
+// helpers across files, so the small amount of duplication is deliberate.
+fn dirOf(path: string) -> string {
+    i := str.LastIndexOf(path, "/")
+    if i < 0 {
+        return "."
+    }
+    if i == 0 {
+        return "/"
+    }
+    return str.Substr(path, 0, i)
+}
+
+// exePath returns the canonical path of the running test binary. The buffer
+// is zero-initialized because readlink does not append a NUL byte.
+fn exePath() -> string {
+    buf := libc.calloc(1, 4096)
+    n := readlink("/proc/self/exe", buf, 4095)
+    if n <= 0 {
+        libc.free(buf)
+        return ""
+    }
+    return buf
+}
+
+// babyRoot locates the baby-skink project root. The skink_test.sh harness
+// links test binaries beside the test file, i.e. inside <root>/pkg, so the
+// root is two directories above the executable.
+fn babyRoot() -> string {
+    return dirOf(dirOf(exePath()))
+}
+
+// moduleHome points BABY_SKINK_HOME at the discovered project root and
+// returns the resolver home exactly as the driver computes it.
+fn moduleHome() -> string {
+    root := babyRoot()
+    if !os.Setenv("BABY_SKINK_HOME", root) {
+        testing.Errorf("failed to set BABY_SKINK_HOME for fixture resolution")
+    }
+    return babyhome.ModuleHome()
+}
+
+// fixtureDir returns the scratch fixture directory inside the project tree,
+// creating it (and its parent) on first use.
+fn fixtureDir() -> string {
+    dir := babyRoot() + "/.baby-skink/unit-fixtures"
+    fs.Mkdir(babyRoot() + "/.baby-skink")
+    fs.Mkdir(dir)
+    return dir
+}
+
+// writeFixture writes one fixture source file and returns its path. Write
+// failures are reported as test failures because every subsequent assertion
+// depends on the file existing.
+fn writeFixture(name: string, src: string) -> string {
+    path := fixtureDir() + "/" + name
+    err := fs.WriteAll(path, src)
+    if err != nil {
+        testing.Errorf("failed to write fixture " + path)
+    }
+    return path
+}
+
+// hostTarget builds the emit_c.Target for a libc host entirely by hand,
+// mirroring boards/host.toml without depending on the board-profile parser.
+// Only the fields that influence emission are set.
+fn hostTarget() -> emit_c.Target {
+    t := emit_c.Target{}
+    t.name = "unittest-host"
+    t.cc = "cc"
+    t.progmem = false
+    t.threads = true
+    t.noStd = false
+    t.entry = "main"
+    t.gpioCount = 0
+    t.uartCount = 0
+    return t
+}
+
+// loadOrFail runs frontend.Load on entry and fails the test if the frontend
+// itself reports errors, returning whatever program was produced so tests
+// can chain into emission.
+fn loadOrFail(entry: string) -> frontend.Program {
+    prog, errs := frontend.Load(entry, moduleHome())
+    for i := 0; i < len(errs); i = i + 1 {
+        testing.Errorf("frontend error for " + entry + ": " + errs[i])
+    }
+    return prog
+}
+
+// errsContain reports whether any diagnostic in errs carries the needle
+// substring. Diagnostics are positional, so exact-match assertions would be
+// brittle against line-number noise in the fixtures.
+fn errsContain(errs: []string, needle: string) -> bool {
+    for i := 0; i < len(errs); i = i + 1 {
+        if str.Contains(errs[i], needle) {
+            return true
+        }
+    }
+    return false
+}
+
+// === end-to-end emission tests ===
+
+// TestEmitScalarsProgram verifies that a valid tiny program lowers to a
+// complete C99 translation unit: the driver comment header, the entry
+// wrapper, the renamed user entry, and the global initializer hook must all
+// be present, with an empty diagnostic list.
+pub fn TestEmitScalarsProgram() {
+    entry := babyRoot() + "/tests/language/scalars.skink"
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    if len(errs) > 0 {
+        for i := 0; i < len(errs); i = i + 1 {
+            testing.Errorf("unexpected emitter error: " + errs[i])
+        }
+        return
+    }
+    testing.AssertTrue(len(c) > 0, "emitter returns non-empty C for valid program")
+    testing.AssertContains(c, "generated by baby-skink", "C output carries the emitter header comment")
+    testing.AssertContains(c, "int main(void)", "C output contains the hosted entry point")
+    testing.AssertContains(c, "main_skink", "user main is renamed to main_skink")
+    testing.AssertContains(c, "skink_init_globals", "C output calls the global initializer")
+}
+
+// TestEmitMethodSymbols verifies that struct methods are emitted as
+// C functions named after the parent struct, both as prototypes in the
+// prelude and as definitions in the body, using the exact receiver shapes
+// produced for pointer and value receivers.
+pub fn TestEmitMethodSymbols() {
+    entry := babyRoot() + "/tests/language/methods.skink"
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertEqualInt(0, len(errs), "methods fixture emits without diagnostics")
+    if len(errs) > 0 {
+        return
+    }
+    testing.AssertContains(c, "void Counter_Add(struct Counter*, int32_t);", "pointer-receiver method prototype is emitted")
+    testing.AssertContains(c, "int32_t Counter_Value(struct Counter);", "value-receiver method prototype is emitted")
+    testing.AssertContains(c, "void Counter_Add(struct Counter* self, int32_t n)", "pointer-receiver method definition is emitted")
+    testing.AssertContains(c, "SkinkStr Label_Text(struct Label self)", "string-returning method definition is emitted")
+}
+
+// TestEmitARCPatterns verifies the automatic reference counting helpers:
+// structs carrying reference-counted fields gain retain/release/copy/assign
+// helpers, and string fields route through the skink_str runtime hooks.
+pub fn TestEmitARCPatterns() {
+    entry := babyRoot() + "/tests/language/methods.skink"
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertEqualInt(0, len(errs), "methods fixture emits without diagnostics for ARC test")
+    if len(errs) > 0 {
+        return
+    }
+    testing.AssertContains(c, "_skink_retain_Label", "per-struct retain helper is emitted")
+    testing.AssertContains(c, "_skink_release_Label", "per-struct release helper is emitted")
+    testing.AssertContains(c, "skink_str_retain", "string retain runtime hook is used")
+    testing.AssertContains(c, "skink_str_release", "string release runtime hook is used")
+}
+
+// TestEmitTupleStruct verifies that multi-return functions lower to a
+// structural tuple type: one struct per element-type shape, named after the
+// element C types, with positional r0/r1 members.
+pub fn TestEmitTupleStruct() {
+    src := "module main\n\nfn pair() -> (int, int) {\n    return 1, 2\n}\n\nfn main() -> int {\n    a, b := pair()\n    return a + b - 3\n}\n"
+    entry := writeFixture("pair_multi.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertEqualInt(0, len(errs), "multi-return fixture emits without diagnostics")
+    if len(errs) == 0 {
+        testing.AssertContains(c, "struct skink_tuple2_int32_t_int32_t", "structural tuple type is named after element types")
+        testing.AssertContains(c, "int32_t r0;", "tuple struct carries positional member r0")
+        testing.AssertContains(c, "int32_t r1;", "tuple struct carries positional member r1")
+    }
+    fs.Remove(entry)
+}
+
+// TestEmitCrossModuleAlias verifies that a program spread across a local
+// helper module emits collision-free qualified C symbols, and that an
+// explicit std/io import alias is rewritten before runtime print mapping.
+pub fn TestEmitCrossModuleAlias() {
+    helper := writeFixture("unit_helper.skink", "module unit_helper\n\npub const Base = 7\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub var count: int = 2\n\npub fn Twice(n: int) -> int {\n    return n + n\n}\n")
+    src := "module main\n\nimport \"unit_helper\"\nimport \"std/io\" as iox\n\nfn main() -> int {\n    unit_helper.count += unit_helper.Base\n    if unit_helper.Twice(3) != 6 || unit_helper.Beta != 1 || unit_helper.count != 9 {\n        iox.PrintLine(\"bad-helper\")\n        return 1\n    }\n    iox.PrintLine(\"module-alias-ok\")\n    return 0\n}\n"
+    entry := writeFixture("uses_unit_helper.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertEqualInt(0, len(errs), "cross-module alias fixture emits without diagnostics")
+    if len(errs) == 0 {
+        testing.AssertContains(c, "int32_t unit_helper_Twice(int32_t);", "helper-module function prototype is cross-module qualified")
+        testing.AssertContains(c, "unit_helper_Twice(3)", "helper-module call uses the qualified C symbol")
+        testing.AssertContains(c, "#define unit_helper_Base (7)", "helper-module constant uses the qualified C macro")
+        testing.AssertContains(c, "#define unit_helper_Kind_Beta 1", "helper-module enum variant uses the owner-qualified C macro")
+        testing.AssertContains(c, "_skink_g_unit_helper_count +=", "helper-module global assignment uses qualified static storage")
+        testing.AssertContains(c, "skink_print_str(skink_str_lit(\"module-alias-ok\",15))", "explicit io alias reaches runtime print lowering")
+        testing.AssertFalse(str.Contains(c, "iox."), "file-local import alias does not leak into generated C")
+    }
+    fs.Remove(entry)
+    fs.Remove(helper)
+}
+
+// TestEmitChanUnsupported verifies the error return for a construct the
+// emitter deliberately rejects: on a threads-capable host target, channel
+// operations must produce "not yet implemented" diagnostics, suppress all
+// C output, and never panic or emit partial guessed code.
+pub fn TestEmitChanUnsupported() {
+    src := "module main\n\nfn main() -> int {\n    ch := make(chan<int>, 1)\n    ch <- 1\n    return 0\n}\n"
+    entry := writeFixture("chan_unsupported.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertTrue(len(errs) > 0, "chan program produces emitter diagnostics")
+    testing.AssertTrue(errsContain(errs, "chan is not yet implemented in the C emitter"), "chan diagnostic names the unsupported construct")
+    testing.AssertEqualString("", c, "failed emission returns no C output")
+    fs.Remove(entry)
+}
+
+// TestEmitChanCapabilityDiagnostic verifies the board-capability error
+// path: on a target without thread support, channel usage must be reported
+// through the standard RequireCap diagnostic wording (error[B102]) in
+// addition to any not-implemented diagnostic.
+pub fn TestEmitChanCapabilityDiagnostic() {
+    src := "module main\n\nfn main() -> int {\n    ch := make(chan<int>, 1)\n    ch <- 1\n    return 0\n}\n"
+    entry := writeFixture("chan_capability.skink", src)
+    prog := loadOrFail(entry)
+    t := hostTarget()
+    t.threads = false
+    c, errs := emit_c.EmitProgram(prog, "main", t)
+    testing.AssertTrue(len(errs) > 0, "chan on threadless target produces diagnostics")
+    testing.AssertTrue(errsContain(errs, "requires capability `threads`"), "threadless target uses the capability diagnostic wording")
+    testing.AssertTrue(errsContain(errs, "error[B102]"), "capability diagnostic carries the B102 code")
+    testing.AssertEqualString("", c, "failed emission returns no C output")
+    fs.Remove(entry)
+}
+
+// TestEmitEntryNotFound verifies the error return when the requested entry
+// function does not exist among the program's local declarations.
+pub fn TestEmitEntryNotFound() {
+    entry := babyRoot() + "/tests/language/scalars.skink"
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "missing_entry", hostTarget())
+    testing.AssertTrue(len(errs) > 0, "unknown entry produces a diagnostic")
+    testing.AssertTrue(errsContain(errs, "entry function 'missing_entry' was not found"), "diagnostic names the missing entry")
+    testing.AssertEqualString("", c, "failed emission returns no C output")
+}
+
+// TestEmitUnsupportedTargetEntry verifies the error return for target
+// entry conventions other than main and app_main.
+pub fn TestEmitUnsupportedTargetEntry() {
+    entry := babyRoot() + "/tests/language/scalars.skink"
+    prog := loadOrFail(entry)
+    t := hostTarget()
+    t.entry = "weird_entry"
+    c, errs := emit_c.EmitProgram(prog, "main", t)
+    testing.AssertTrue(len(errs) > 0, "unsupported target entry produces a diagnostic")
+    testing.AssertTrue(errsContain(errs, "is not supported (expected 'main' or 'app_main')"), "diagnostic explains the supported entries")
+    testing.AssertEqualString("", c, "failed emission returns no C output")
+}
+
+// TestEmitNoStdRejectsStdImport verifies that importing a std/ module on a
+// noStd target is a hard diagnostic rather than silently emitted host
+// behavior. The overlay allowlist (std/io, std/str, std/errors) cannot
+// trigger the diagnostic, so the fixture carries its own local std/
+// directory with a module outside the allowlist; the resolver picks it up
+// through the importing file's own directory.
+pub fn TestEmitNoStdRejectsStdImport() {
+    fs.Mkdir(fixtureDir() + "/std")
+    lib := writeFixture("std/transport.skink", "module transport\n\npub fn Ping() -> int {\n    return 1\n}\n")
+    src := "module main\n\nimport \"std/transport\"\n\nfn main() -> int {\n    if transport.Ping() != 1 {\n        return 1\n    }\n    return 0\n}\n"
+    entry := writeFixture("uses_std_transport.skink", src)
+    prog := loadOrFail(entry)
+
+    t := hostTarget()
+    t.noStd = true
+    c, errs := emit_c.EmitProgram(prog, "main", t)
+    testing.AssertTrue(len(errs) > 0, "std import on noStd target produces a diagnostic")
+    testing.AssertTrue(errsContain(errs, "is not supported on noStd target"), "noStd diagnostic names the target")
+    testing.AssertEqualString("", c, "failed emission returns no C output")
+    fs.Remove(entry)
+    fs.Remove(lib)
+    fs.Remove(fixtureDir() + "/std")
+}
+
+// === pure helper function tests ===
+
+// TestHelperSanitize verifies that sanitize rewrites every C-hostile
+// character of a qualified Skink name while leaving valid identifiers
+// untouched.
+pub fn TestHelperSanitize() {
+    testing.AssertEqualString("a_b_c", emit_c.sanitize("a.b-c"), "sanitize rewrites dots and hyphens")
+    testing.AssertEqualString("plain", emit_c.sanitize("plain"), "sanitize leaves plain identifiers untouched")
+    testing.AssertEqualString("", emit_c.sanitize(""), "sanitize of empty string is empty")
+}
+
+// TestHelperUnqual verifies that unqual strips all module qualification,
+// including the edge cases of no dot, a trailing dot, and empty input.
+pub fn TestHelperUnqual() {
+    testing.AssertEqualString("c", emit_c.unqual("a.b.c"), "unqual keeps only the final segment")
+    testing.AssertEqualString("nodots", emit_c.unqual("nodots"), "unqual of unqualified name is identity")
+    testing.AssertEqualString("", emit_c.unqual(""), "unqual of empty string is empty")
+    testing.AssertEqualString("", emit_c.unqual("a."), "unqual of trailing-dot name is empty")
+}
+
+// TestHelperHasDot verifies the module-qualification probe.
+pub fn TestHelperHasDot() {
+    testing.AssertTrue(emit_c.hasDot("a.b"), "hasDot detects qualification")
+    testing.AssertFalse(emit_c.hasDot("ab"), "hasDot rejects plain identifiers")
+    testing.AssertFalse(emit_c.hasDot(""), "hasDot of empty string is false")
+}
+
+// TestHelperLastPathSegment verifies import-path final-component extraction.
+pub fn TestHelperLastPathSegment() {
+    testing.AssertEqualString("c", emit_c.lastPathSegment("a/b/c"), "lastPathSegment keeps final component")
+    testing.AssertEqualString("noslash", emit_c.lastPathSegment("noslash"), "lastPathSegment of bare name is identity")
+    testing.AssertEqualString("io", emit_c.lastPathSegment("std/io"), "lastPathSegment of std import")
+}
+
+// TestHelperIsLocalPath verifies the host-stdlib exclusion rule: paths
+// under /std/ or /mod/ are dependency implementations and must not be
+// emitted, while user program paths remain local.
+pub fn TestHelperIsLocalPath() {
+    testing.AssertFalse(emit_c.isLocalPath("/home/u/proj/std/io.skink"), "std implementation paths are not local")
+    testing.AssertFalse(emit_c.isLocalPath("/home/u/proj/mod/owner/repo/x.skink"), "dependency paths are not local")
+    testing.AssertTrue(emit_c.isLocalPath("/home/u/proj/main.skink"), "user program paths are local")
+    testing.AssertTrue(emit_c.isLocalPath("main.skink"), "relative user paths are local")
+}
+
+// TestHelperEscapeC verifies the C string-literal escaping rules: the
+// conventional escapes for backslash, quote, newline, carriage return, tab,
+// and the trigraph-defensive question-mark escape, plus pass-through of
+// ordinary printable bytes.
+pub fn TestHelperEscapeC() {
+    testing.AssertEqualString("abc", emit_c.escapeC("abc"), "printable bytes pass through unchanged")
+    testing.AssertEqualString("", emit_c.escapeC(""), "empty input escapes to empty output")
+    testing.AssertEqualString("a\\\\b", emit_c.escapeC("a\\b"), "backslash is doubled")
+    testing.AssertEqualString("\\\"", emit_c.escapeC("\""), "double quote is escaped")
+    testing.AssertEqualString("x\\ny", emit_c.escapeC("x\ny"), "newline uses the conventional escape")
+    testing.AssertEqualString("\\t", emit_c.escapeC("\t"), "tab uses the conventional escape")
+    testing.AssertEqualString("\\?", emit_c.escapeC("?"), "question mark is escaped against trigraphs")
+}
+
+// TestHelperFloatLitC verifies floating literal normalization: underscore
+// separators are stripped, integral literals gain a decimal point, and
+// exponent-only literals gain one before the exponent.
+pub fn TestHelperFloatLitC() {
+    testing.AssertEqualString("1.5", emit_c.floatLitC("1.5"), "dotted literal passes through")
+    testing.AssertEqualString("2.0", emit_c.floatLitC("2"), "bare integer literal gains a decimal point")
+    testing.AssertEqualString("1.0e3", emit_c.floatLitC("1e3"), "exponent literal gains a decimal point before the exponent")
+    testing.AssertEqualString("1000.5", emit_c.floatLitC("1_000.5"), "underscore separators are stripped")
+}
+
+// TestHelperParseUInt64Literal verifies the integer literal parser across
+// decimal, hex, binary, octal, sign, and separator forms, and — more
+// importantly — its error returns for empty input, malformed digits,
+// missing digits after a base prefix, and overflowing values.
+pub fn TestHelperParseUInt64Literal() {
+    v, neg, ok := emit_c.parseUInt64Literal("42")
+    testing.AssertTrue(ok, "decimal literal parses")
+    testing.AssertFalse(neg, "decimal literal is not negative")
+    testing.AssertEqualInt(42, int(v), "decimal literal value")
+
+    v2, neg2, ok2 := emit_c.parseUInt64Literal("0xff")
+    testing.AssertTrue(ok2, "hex literal parses")
+    testing.AssertEqualInt(255, int(v2), "hex literal value")
+    testing.AssertFalse(neg2, "hex literal is not negative")
+
+    v3, _, ok3 := emit_c.parseUInt64Literal("0b101")
+    testing.AssertTrue(ok3, "binary literal parses")
+    testing.AssertEqualInt(5, int(v3), "binary literal value")
+
+    v4, _, ok4 := emit_c.parseUInt64Literal("0o17")
+    testing.AssertTrue(ok4, "octal literal parses")
+    testing.AssertEqualInt(15, int(v4), "octal literal value")
+
+    v5, neg5, ok5 := emit_c.parseUInt64Literal("-7")
+    testing.AssertTrue(ok5, "negative literal parses")
+    testing.AssertTrue(neg5, "negative literal reports the sign")
+    testing.AssertEqualInt(7, int(v5), "negative literal parses the magnitude")
+
+    v6, _, ok6 := emit_c.parseUInt64Literal("1_000")
+    testing.AssertTrue(ok6, "separated literal parses")
+    testing.AssertEqualInt(1000, int(v6), "underscore separators are ignored")
+
+    vPlus, negPlus, okPlus := emit_c.parseUInt64Literal("+7")
+    testing.AssertTrue(okPlus, "explicit positive literal parses")
+    testing.AssertFalse(negPlus, "explicit positive literal is not negative")
+    testing.AssertEqualInt(7, int(vPlus), "explicit positive literal value")
+
+    _, _, okEmpty := emit_c.parseUInt64Literal("")
+    testing.AssertFalse(okEmpty, "empty input is rejected")
+
+    _, _, okBad := emit_c.parseUInt64Literal("abc")
+    testing.AssertFalse(okBad, "non-decimal digits are rejected in base 10")
+
+    _, _, okNoDigits := emit_c.parseUInt64Literal("0x")
+    testing.AssertFalse(okNoDigits, "base prefix without digits is rejected")
+
+    _, _, okOver := emit_c.parseUInt64Literal("99999999999999999999999999")
+    testing.AssertFalse(okOver, "overflowing literal is rejected")
+
+    vMax, _, okMax := emit_c.parseUInt64Literal("18446744073709551615")
+    testing.AssertTrue(okMax, "uint64 max parses without overflow")
+    testing.AssertEqualInt(-1, int(vMax), "uint64 max bit pattern is preserved")
+}
+
+// newInternalTestCG constructs real emitter state against a valid fixture's
+// checker for direct tests of private helper functions. The checker pointer
+// remains valid for the duration of the calling test because prog outlives cg.
+fn newInternalTestCG() -> (frontend.Program, checker.Checker, emit_c.CG) {
+    prog := loadOrFail(babyRoot() + "/tests/language/scalars.skink")
+    c := prog.checker
+    cg := emit_c.newCG(&c, hostTarget(), "")
+    return prog, c, cg
+}
+
+// TestInternalConstructorAndTypeNames covers the constructor default-entry
+// branch and typeName's composite and fallback renderings without relying on
+// parser support for those type forms.
+pub fn TestInternalConstructorAndTypeNames() {
+    _, _, cg := newInternalTestCG()
+    testing.AssertEqualString("main", cg.entryName, "empty entry name defaults to main")
+    testing.AssertEqualString("void", cg.entryRetC, "entry return type defaults to void")
+
+    intT := checker.builtinType("int")
+    testing.AssertEqualString("int", emit_c.typeName(intT), "builtin type name")
+    testing.AssertEqualString("Named", emit_c.typeName(checker.namedType("Named")), "named type name")
+    testing.AssertEqualString("*int", emit_c.typeName(checker.pointerType(intT)), "pointer type name")
+    testing.AssertEqualString("[]int", emit_c.typeName(checker.arrayType(intT)), "array type name")
+    testing.AssertEqualString("set<int>", emit_c.typeName(checker.setType(intT)), "set type name")
+    testing.AssertEqualString("chan<int>", emit_c.typeName(checker.chanType(intT)), "chan type name")
+    testing.AssertEqualString("map[string]int", emit_c.typeName(checker.mapType(checker.builtinType("string"), intT)), "map type name")
+    testing.AssertEqualString("tuple", emit_c.typeName(checker.tupleType([]checker.TType{intT, intT})), "tuple type name")
+    testing.AssertEqualString("function", emit_c.typeName(checker.functionType([]checker.TType{}, []checker.TType{})), "function type name")
+    testing.AssertEqualString("type-kind-999", emit_c.typeName(checker.TType{kind: 999}), "unknown type kind fallback")
+}
+
+// TestInternalScalarAndZeroHelpers directly covers zero-value and scalar
+// classification branches that ordinary programs cannot all produce because
+// the canonical checker rejects several unsupported forms before emission.
+pub fn TestInternalScalarAndZeroHelpers() {
+    _, _, cg := newInternalTestCG()
+    testing.AssertEqualString("skink_str_lit(\"\",0)", emit_c.zeroValue("SkinkStr"), "string zero value")
+    errorZero := emit_c.zeroValue("errors_Error")
+    testing.AssertContains(errorZero, "errors_Error", "error zero value names error aggregate")
+    testing.AssertContains(errorZero, "skink_str_lit", "error zero value initializes empty message")
+    testing.AssertEqualString("NULL", emit_c.zeroValue("struct Node*"), "pointer zero value")
+    structZero := emit_c.zeroValue("struct Node")
+    testing.AssertContains(structZero, "struct Node", "struct zero value names aggregate type")
+    testing.AssertContains(structZero, "0", "struct zero value contains zero initializer")
+    testing.AssertEqualString("0", emit_c.zeroValue("int32_t"), "scalar zero value")
+
+    intT := checker.builtinType("int")
+    testing.AssertTrue(emit_c.typeIsScalar(&cg, intT), "numeric types are scalar")
+    testing.AssertTrue(emit_c.typeIsScalar(&cg, checker.pointerType(intT)), "pointers are scalar")
+    testing.AssertTrue(emit_c.typeIsScalar(&cg, checker.nilType()), "nil is scalar")
+    cg.enums["Mode"] = true
+    cg.currentModule = "main"
+    testing.AssertTrue(emit_c.typeIsScalar(&cg, checker.namedType("Mode")), "payload-free enums are scalar")
+    testing.AssertFalse(emit_c.typeIsScalar(&cg, checker.arrayType(intT)), "arrays are not scalar")
+}
+
+// TestInternalTypeLoweringBranches exercises astCType/checkerCType error and
+// recursion branches directly. Several correspond to type forms the shared
+// checker never emits for the tracer subset, but the emitter still must
+// diagnose them explicitly if internal metadata reaches it.
+pub fn TestInternalTypeLoweringBranches() {
+    _, _, cg := newInternalTestCG()
+    cg.currentModule = "main"
+
+    named := ast.Type{kind: ast.TY_NAMED}
+    named.name = "int"
+    testing.AssertEqualString("int32_t", emit_c.astCType(&cg, named, "internal.skink", 1, 1), "named AST type lowers")
+
+    generic := ast.Type{kind: ast.TY_NAMED}
+    generic.name = "Box"
+    generic.genericArgs = []ast.Type{named}
+    testing.AssertEqualString("", emit_c.astCType(&cg, generic, "internal.skink", 1, 2), "generic AST type rejected")
+    testing.AssertTrue(errsContain(cg.errors, "generic type 'Box' is not yet implemented"), "generic type diagnostic emitted")
+
+    loop := ast.Type{kind: ast.TY_NAMED}
+    loop.name = "Loop"
+    cg.aliases["main.Loop"] = loop
+    cg.aliases["Loop"] = loop
+    testing.AssertEqualString("", emit_c.astCType(&cg, loop, "internal.skink", 1, 3), "cyclic alias expansion rejected")
+    testing.AssertTrue(errsContain(cg.errors, "type expansion is too deep"), "deep expansion diagnostic emitted")
+
+    pointer := ast.Type{kind: ast.TY_POINTER}
+    pointer.elem = []ast.Type{named}
+    testing.AssertEqualString("int32_t*", emit_c.astCType(&cg, pointer, "internal.skink", 1, 4), "pointer AST type lowers")
+    voidNamed := ast.Type{kind: ast.TY_NAMED}
+    voidNamed.name = "void"
+    voidPtr := ast.Type{kind: ast.TY_POINTER}
+    voidPtr.elem = []ast.Type{voidNamed}
+    testing.AssertEqualString("", emit_c.astCType(&cg, voidPtr, "internal.skink", 1, 5), "pointer to void has no lowered type")
+
+    compositeKinds := []int{ast.TY_ARRAY, ast.TY_MAP, ast.TY_SET, ast.TY_FUNC, ast.TY_TUPLE, ast.TY_TENSOR}
+    expected := []string{
+        "slices/arrays are not yet implemented",
+        "maps are not yet implemented",
+        "sets are not yet implemented",
+        "function values are not yet implemented",
+        "tuple types are not yet implemented",
+        "unknown AST type kind",
+    }
+    for i := 0; i < len(compositeKinds); i = i + 1 {
+        ty := ast.Type{kind: compositeKinds[i]}
+        testing.AssertEqualString("", emit_c.astCType(&cg, ty, "internal.skink", 2, i), "unsupported AST type rejected")
+        testing.AssertTrue(errsContain(cg.errors, expected[i]), "unsupported AST type diagnostic emitted")
+    }
+
+    chanType := ast.Type{kind: ast.TY_CHAN}
+    cg.target.threads = true
+    testing.AssertEqualString("", emit_c.astCType(&cg, chanType, "internal.skink", 3, 1), "chan on capable target rejected as unimplemented")
+    testing.AssertTrue(errsContain(cg.errors, "chan is not yet implemented"), "chan not-implemented diagnostic emitted")
+    cg.target.threads = false
+    testing.AssertEqualString("", emit_c.astCType(&cg, chanType, "internal.skink", 3, 2), "chan on incapable target rejected by capability")
+    testing.AssertTrue(errsContain(cg.errors, "requires capability `threads`"), "chan capability diagnostic emitted")
+
+    testing.AssertEqualString("", emit_c.namedCType(&cg, "missing.Type", "internal.skink", 4, 1), "unknown named type rejected")
+    testing.AssertTrue(errsContain(cg.errors, "unsupported or unknown type 'missing.Type'"), "unknown type diagnostic emitted")
+}
+
+// TestInternalCheckerTypeLoweringBranches covers semantic-type lowering
+// failures and tuple-shape edge cases without requiring the checker to be
+// able to construct invalid source programs.
+pub fn TestInternalCheckerTypeLoweringBranches() {
+    _, _, cg := newInternalTestCG()
+    intT := checker.builtinType("int")
+    voidT := checker.voidType()
+
+    testing.AssertEqualString("", emit_c.checkerCType(&cg, checker.builtinType("any"), "internal.skink", 5, 1), "unsupported builtin rejected")
+    testing.AssertTrue(errsContain(cg.errors, "unsupported builtin type 'any'"), "unsupported builtin diagnostic emitted")
+    testing.AssertEqualString("", emit_c.checkerCType(&cg, checker.errorType(), "internal.skink", 5, 2), "error interface rejected")
+    testing.AssertTrue(errsContain(cg.errors, "the error interface is not yet implemented"), "error interface diagnostic emitted")
+    testing.AssertEqualString("", emit_c.checkerCType(&cg, checker.pointerType(voidT), "internal.skink", 5, 3), "pointer to void rejected")
+    testing.AssertEqualString("", emit_c.checkerCType(&cg, checker.tensorType(intT), "internal.skink", 5, 4), "tensor semantic type rejected")
+    testing.AssertTrue(errsContain(cg.errors, "type 'type-kind-7' is not yet implemented"), "tensor diagnostic uses fallback type spelling")
+
+    testing.AssertEqualString("", emit_c.tupleCTypeFromCTypes(&cg, []string{"int32_t"}), "one-element tuple shape rejected")
+    testing.AssertEqualString("", emit_c.tupleCTypeFromChecker(&cg, checker.tupleType([]checker.TType{voidT, intT}), "internal.skink", 6, 1), "void tuple element rejected")
+    astInt := ast.Type{kind: ast.TY_NAMED}
+    astInt.name = "int"
+    astVoid := ast.Type{kind: ast.TY_NAMED}
+    astVoid.name = "void"
+    testing.AssertEqualString("", emit_c.tupleCTypeFromAST(&cg, []ast.Type{astVoid, astInt}, "internal.skink", 6, 2), "void AST tuple element rejected")
+}
+
+// TestInternalConstantText covers integer constant rendering branches that
+// source fixtures cannot all reach: fallback from the legacy intVal field,
+// uint64 values requiring ULL, minimum-width negative literal edge forms,
+// explicit unary plus, unsupported operators, and malformed input.
+pub fn TestInternalConstantText() {
+    wide := ast.Expr{kind: ast.EX_INT}
+    wide.strVal = "18446744073709551615"
+    txt, ok := emit_c.constPositiveIntText(wide)
+    testing.AssertTrue(ok, "uint64 maximum constant renders")
+    testing.AssertEqualString("18446744073709551615ULL", txt, "uint64 maximum constant carries ULL suffix")
+
+    legacy := ast.Expr{kind: ast.EX_INT}
+    legacy.intVal = 42
+    txt2, ok2 := emit_c.constPositiveIntText(legacy)
+    testing.AssertTrue(ok2, "legacy intVal constant renders")
+    testing.AssertEqualString("42", txt2, "legacy intVal constant uses decimal rendering")
+
+    neg32 := ast.Expr{kind: ast.EX_PREFIX}
+    neg32.prefixOp = "-"
+    mag32 := ast.Expr{kind: ast.EX_INT}
+    mag32.strVal = "2147483648"
+    neg32.prefixRight = []ast.Expr{mag32}
+    txt3, ok3 := emit_c.constIntText(neg32)
+    testing.AssertTrue(ok3, "negative int32 edge constant renders")
+    testing.AssertEqualString("(-2147483647 - 1)", txt3, "negative int32 edge avoids C literal overflow")
+
+    neg64 := ast.Expr{kind: ast.EX_PREFIX}
+    neg64.prefixOp = "-"
+    mag64 := ast.Expr{kind: ast.EX_INT}
+    mag64.strVal = "9223372036854775808"
+    neg64.prefixRight = []ast.Expr{mag64}
+    txt4, ok4 := emit_c.constIntText(neg64)
+    testing.AssertTrue(ok4, "negative int64 edge constant renders")
+    testing.AssertEqualString("(-9223372036854775807LL - 1)", txt4, "negative int64 edge avoids C literal overflow")
+
+    plus := ast.Expr{kind: ast.EX_PREFIX}
+    plus.prefixOp = "+"
+    plus.prefixRight = []ast.Expr{mag32}
+    txt5, ok5 := emit_c.constIntText(plus)
+    testing.AssertTrue(ok5, "unary plus integer constant renders")
+    testing.AssertEqualString("2147483648", txt5, "unary plus preserves magnitude")
+
+    badOp := ast.Expr{kind: ast.EX_PREFIX}
+    badOp.prefixOp = "~"
+    badOp.prefixRight = []ast.Expr{mag32}
+    _, ok6 := emit_c.constIntText(badOp)
+    testing.AssertFalse(ok6, "unsupported unary operator rejected")
+
+    malformed := ast.Expr{kind: ast.EX_INT}
+    malformed.strVal = "not-an-int"
+    _, ok7 := emit_c.constPositiveIntText(malformed)
+    testing.AssertFalse(ok7, "malformed integer constant rejected")
+}
+
+// TestInternalModuleTypeResolution covers module-qualified struct/enum and
+// alias resolution branches used by cross-module programs, including fallback
+// behavior when no qualified declaration exists.
+pub fn TestInternalModuleTypeResolution() {
+    _, _, cg := newInternalTestCG()
+    cg.currentModule = "helper"
+    cg.structs["helper.Thing"] = true
+    cg.enums["helper.Mode"] = true
+    aliasTarget := ast.Type{kind: ast.TY_NAMED}
+    aliasTarget.name = "int"
+    cg.aliases["helper.MyInt"] = aliasTarget
+
+    testing.AssertEqualString("helper.Thing", emit_c.resolveTypeName(&cg, "Thing"), "unqualified struct resolves in current module")
+    testing.AssertEqualString("helper.Mode", emit_c.resolveTypeName(&cg, "Mode"), "unqualified enum resolves in current module")
+    testing.AssertEqualString("Missing", emit_c.resolveTypeName(&cg, "Missing"), "unknown unqualified type falls back unchanged")
+    resolved, ok := emit_c.lookupAlias(&cg, "MyInt")
+    testing.AssertTrue(ok, "module-qualified alias is found")
+    testing.AssertEqualString("int", resolved.name, "module-qualified alias target returned")
+    _, okMissing := emit_c.lookupAlias(&cg, "Missing")
+    testing.AssertFalse(okMissing, "missing alias reports false")
+}
+
+// emitValidFixture loads and emits one valid language fixture, failing the
+// test if either phase reports diagnostics. It returns the generated C so
+// callers can make fixture-specific assertions when needed.
+fn emitValidFixture(path: string) -> string {
+    prog := loadOrFail(path)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    if len(errs) > 0 {
+        for i := 0; i < len(errs); i = i + 1 {
+            testing.Errorf("emitter error for " + path + ": " + errs[i])
+        }
+        return ""
+    }
+    testing.AssertTrue(len(c) > 0, "valid fixture emits non-empty C: "+path)
+    return c
+}
+
+// languageFixtureMarker returns a fixture-specific generated-C marker for
+// the supported-language corpus. The markers are chosen from stable type,
+// function, global, or literal shapes rather than temporary numbering so the
+// broad corpus test detects more than merely non-empty output.
+fn languageFixtureMarker(file: string) -> string {
+    if str.Equal(file, "arc_early_return.skink") { return "SkinkStr conditionalReturn(int32_t mode) {" }
+    if str.Equal(file, "arc_errors.skink") { return "errors_Error makeErr(void) {" }
+    if str.Equal(file, "arc_globals.skink") { return "_skink_assign_errors_Error(&_skink_g_globalError" }
+    if str.Equal(file, "arc_strings.skink") { return "SkinkStr shout(SkinkStr s) {" }
+    if str.Equal(file, "arc_structs.skink") { return "struct Box makeBox(SkinkStr s) {" }
+    if str.Equal(file, "control.skink") { return "skink_str_lit(\"total=\",6)" }
+    if str.Equal(file, "const_enum_while.skink") { return "#define Answer (42)" }
+    if str.Equal(file, "eval_order.skink") { return "int32_t take3(int32_t a, int32_t b, int32_t c) {" }
+    if str.Equal(file, "globals_aliases_switch.skink") { return "skink_str_assign(&_skink_g_message,skink_str_lit(\"ready\",5));" }
+    if str.Equal(file, "methods.skink") { return "SkinkStr Label_Text(struct Label self) {" }
+    if str.Equal(file, "method_temporaries.skink") { return "struct Counter Counter_Plus(struct Counter self, int32_t n) {" }
+    if str.Equal(file, "multi_arc.skink") { return "struct skink_tuple2_SkinkStr_errors_Error makeText(int ok) {" }
+    if str.Equal(file, "multi_errorprop_wide.skink") { return "struct skink_tuple3_int32_t_SkinkStr_errors_Error useWide(int ok) {" }
+    if str.Equal(file, "multi_methods.skink") { return "struct skink_tuple2_SkinkStr_errors_Error Box_Get(struct Box self) {" }
+    if str.Equal(file, "multi_return.skink") { return "struct skink_tuple3_int32_t_SkinkStr_errors_Error triple(void) {" }
+    if str.Equal(file, "return_edge_cases.skink") { return "uint8_t _skink_empty;" }
+    if str.Equal(file, "scalar_ops.skink") { return "int32_t checkStringEscapes(void) {" }
+    if str.Equal(file, "scalars.skink") { return "skink_print_bool(flag)" }
+    if str.Equal(file, "shortcircuit.skink") { return "int markBool(int32_t x, int v) {" }
+    if str.Equal(file, "std_mapped.skink") { return "skink_str_sub(skink_str_lit(\"abcdef\",6),1,4)" }
+    if str.Equal(file, "switch_general.skink") { return "skink_str_lit(\"hello\",5)" }
+    if str.Equal(file, "tuple_owned.skink") { return "struct skink_tuple3_SkinkStr_errors_Error_struct_Payload makeOwnedTuple(void) {" }
+    if str.Equal(file, "until.skink") { return "skink_str_lit(\"i=\",2)" }
+    if str.Equal(file, "wide_if_print.skink") { return "uint64_t maxU = 18446744073709551615ULL;" }
+    if str.Equal(file, "tuple_struct_error.skink") { return "struct skink_tuple2_struct_Node_ptr_errors_Error missingNode(void);" }
+    return ""
+}
+
+// TestEmitAllLanguageFixtures drives the same supported-language corpus as
+// the end-to-end harness through the in-process emitter. This is the broad
+// coverage test for expressions, statements, ARC cleanup, globals, methods,
+// tuples, error propagation, scalar conversions, switches, loops, exact
+// evaluation ordering, import aliases, wide integer edges, and zero-argument
+// print forms. Every fixture additionally carries a marker assertion tied to
+// its distinctive lowering rather than a generic non-empty-output check.
+pub fn TestEmitAllLanguageFixtures() {
+    root := babyRoot() + "/tests/language/"
+    files := []string{
+        "arc_early_return.skink",
+        "arc_errors.skink",
+        "arc_globals.skink",
+        "arc_strings.skink",
+        "arc_structs.skink",
+        "control.skink",
+        "const_enum_while.skink",
+        "eval_order.skink",
+        "globals_aliases_switch.skink",
+        "methods.skink",
+        "method_temporaries.skink",
+        "multi_arc.skink",
+        "multi_errorprop_wide.skink",
+        "multi_methods.skink",
+        "multi_return.skink",
+        "return_edge_cases.skink",
+        "scalar_ops.skink",
+        "scalars.skink",
+        "shortcircuit.skink",
+        "std_mapped.skink",
+        "switch_general.skink",
+        "tuple_owned.skink",
+        "tuple_struct_error.skink",
+        "until.skink",
+        "wide_if_print.skink",
+    }
+    for i := 0; i < len(files); i = i + 1 {
+        c := emitValidFixture(root + files[i])
+        marker := languageFixtureMarker(files[i])
+        testing.AssertTrue(str.Len(marker) > 0, "language fixture has a marker assertion: "+files[i])
+        testing.AssertContains(c, marker, "fixture-specific emission marker for "+files[i])
+    }
+}
+
+// TestEmitTemporaryMethodRegression specifically guards the regression in
+// which struct-literal and chained method receivers were misclassified as
+// indirect function calls before method lowering had a chance to inspect
+// the receiver expression.
+pub fn TestEmitTemporaryMethodRegression() {
+    c := emitValidFixture(babyRoot() + "/tests/language/method_temporaries.skink")
+    testing.AssertContains(c, "Counter_Value", "temporary value-receiver method is emitted")
+    testing.AssertContains(c, "Counter_Add", "temporary pointer-receiver method is emitted")
+    testing.AssertContains(c, "Counter_Plus", "chained struct-returning method is emitted")
+}
+
+// TestEmitNarrowIntegerRegression specifically guards mixed-sign narrow
+// comparisons and narrow compound assignments. The canonical checker only
+// permits the safe literal forms in scalar_ops.skink; the emitter must lower
+// them rather than rejecting them as unsupported.
+pub fn TestEmitNarrowIntegerRegression() {
+    c := emitValidFixture(babyRoot() + "/tests/language/scalar_ops.skink")
+    testing.AssertContains(c, "uint8_t", "uint8 scalar operations are emitted")
+    testing.AssertContains(c, ">>", "narrow right-shift operation is emitted")
+    testing.AssertContains(c, "+=", "narrow compound assignment is emitted")
+}
+
+// TestEmitWideIfPrintFixture verifies the positive wide-if-print language
+// fixture at the C-emission level: exact uint64/int64 boundary literals,
+// the signed-minimum expression, if-init scoping shape, explicit alias print
+// lowering, and both zero-argument print forms.
+pub fn TestEmitWideIfPrintFixture() {
+    c := emitValidFixture(babyRoot() + "/tests/language/wide_if_print.skink")
+    testing.AssertContains(c, "int32_t min32 = (-2147483647 - 1);", "int32 minimum literal uses the safe C edge form")
+    testing.AssertContains(c, "int64_t minI = (-9223372036854775807LL - 1);", "int64 minimum literal uses the safe C edge form")
+    testing.AssertContains(c, "int64_t maxI = 9223372036854775807;", "int64 maximum literal is preserved exactly")
+    testing.AssertContains(c, "uint64_t maxU = 18446744073709551615ULL;", "uint64 maximum literal carries the unsigned suffix")
+    testing.AssertContains(c, "int32_t n = _skink_tmp_", "if-init initializer is emitted inside the wrapper scope")
+    testing.AssertContains(c, "if ((n != 0))", "if-init condition uses the scoped binding")
+    testing.AssertContains(c, "(void)0;", "zero-argument print lowers to a no-op")
+    testing.AssertContains(c, "skink_print_nl();", "zero-argument println lowers directly to newline output")
+    testing.AssertContains(c, "skink_print_str(skink_str_lit(\"edge-ok\",7))", "aliased io.PrintLine reaches string print lowering")
+    testing.AssertFalse(str.Contains(c, "iox."), "explicit import alias is absent from generated C")
+}
+
+// TestEmitStringOperators covers the non-scalar operators the canonical
+// checker does accept for the tracer subset: string concatenation and string
+// equality must lower through runtime helpers rather than C struct equality.
+pub fn TestEmitStringOperators() {
+    src := "module main\n\nfn main() -> int {\n    word := \"a\" + \"b\"\n    if word == \"ab\" {\n        return 0\n    }\n    return 1\n}\n"
+    entry := writeFixture("string_ops.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertEqualInt(0, len(errs), "string operator fixture emits without diagnostics")
+    if len(errs) == 0 {
+        testing.AssertContains(c, "skink_str_concat(skink_str_lit(\"a\",1),skink_str_lit(\"b\",1))", "string concatenation uses the runtime helper")
+        testing.AssertContains(c, "skink_str_eq(word,skink_str_lit(\"ab\",2))", "string equality uses the runtime helper")
+    }
+    fs.Remove(entry)
+}
+
+// TestEmitTupleStructPointerError verifies the mixed structural tuple shape
+// whose elements are a struct pointer and the runtime-mapped errors.Error
+// aggregate. The fixture deliberately uses a nil pointer because address-of
+// struct literals are outside the tracer subset.
+pub fn TestEmitTupleStructPointerError() {
+    c := emitValidFixture(babyRoot() + "/tests/language/tuple_struct_error.skink")
+    testing.AssertContains(c, "struct skink_tuple2_struct_Node_ptr_errors_Error", "mixed pointer/error tuple type is emitted")
+    testing.AssertContains(c, "struct Node* r0;", "tuple element r0 is the struct pointer")
+    testing.AssertContains(c, "errors_Error r1;", "tuple element r1 is errors.Error")
+    testing.AssertContains(c, "struct skink_tuple2_struct_Node_ptr_errors_Error missingNode(void);", "mixed tuple function prototype is emitted")
+}
+
+// TestEmitCustomExternPrototype verifies that extern declarations outside
+// the runtime ABI are not swallowed by the skink_rt.h prototype filter: the
+// generated translation unit must contain the user's exact C prototype and
+// call the bare extern symbol.
+pub fn TestEmitCustomExternPrototype() {
+    src := "module main\n\nextern fn fixture_probe(value: int64) -> uint64\n\nfn main() -> int {\n    return int(fixture_probe(1))\n}\n"
+    entry := writeFixture("custom_extern.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertEqualInt(0, len(errs), "custom extern fixture emits without diagnostics")
+    if len(errs) == 0 {
+        testing.AssertContains(c, "uint64_t fixture_probe(int64_t);", "custom non-runtime extern prototype is emitted")
+        testing.AssertContains(c, "fixture_probe(1)", "custom extern call uses the bare C symbol")
+    }
+    fs.Remove(entry)
+}
+
+// TestEmitPanicEmission covers panic lowering without executing it. The
+// generated call must use the runtime panic ABI and preserve the literal
+// string argument.
+pub fn TestEmitPanicEmission() {
+    src := "module main\n\nfn explode() {\n    panic(\"boom\")\n}\n\nfn main() -> int {\n    return 0\n}\n"
+    entry := writeFixture("panic_emit.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertEqualInt(0, len(errs), "panic fixture emits without diagnostics")
+    if len(errs) == 0 {
+        testing.AssertContains(c, "skink_panic(skink_str_lit(\"boom\",4));", "panic lowers to the runtime panic ABI")
+    }
+    fs.Remove(entry)
+}
+
+// TestEmitForPostDiagnostic verifies a parser-valid but unsupported for-post
+// shape is diagnosed explicitly. The canonical checker accepts a call in the
+// post position, while the tracer emitter currently supports assignments
+// only because post expressions must participate in per-iteration ARC
+// scoping.
+pub fn TestEmitForPostDiagnostic() {
+    src := "module main\n\nfn bump() {\n}\n\nfn main() -> int {\n    for i := 0; i < 2; bump() {\n    }\n    return 0\n}\n"
+    entry := writeFixture("for_post_call.skink", src)
+    expectEmitterFailure(entry, "only assignments are supported as for-loop post statements")
+    fs.Remove(entry)
+}
+
+// expectEmitterFailure loads one compilefail fixture and asserts that either
+// the canonical frontend or the C emitter produces the required diagnostic.
+// Fixtures rejected by the frontend still belong in this test because the
+// compiler must preserve those errors rather than crashing or emitting C.
+fn expectEmitterFailure(path: string, needle: string) {
+    prog, ferrs := frontend.Load(path, moduleHome())
+    if len(ferrs) > 0 {
+        testing.AssertTrue(errsContain(ferrs, needle), "frontend diagnostic for "+path+" contains "+needle)
+        return
+    }
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertTrue(len(errs) > 0, "compilefail fixture produces diagnostics: "+path)
+    testing.AssertTrue(errsContain(errs, needle), "emitter diagnostic for "+path+" contains "+needle)
+    testing.AssertEqualString("", c, "failed fixture emits no C: "+path)
+}
+
+// TestInternalFormattingAndDiagnosticEdges covers defensive formatting and
+// diagnostic fallbacks that valid programs rarely exercise: octal byte
+// escapes, uppercase exponents, uppercase hexadecimal digits, unknown file
+// fallback positions, thread-capability statement rejection, and no-op
+// ownership helper cases for unowned or inactive-scope values.
+pub fn TestInternalFormattingAndDiagnosticEdges() {
+    _, _, cg := newInternalTestCG()
+
+    controlEscaped := emit_c.escapeC("é")
+    testing.AssertEqualInt(8, str.Len(controlEscaped), "non-ASCII UTF-8 bytes use four-character octal escapes")
+    testing.AssertEqualString("\\303\\251", controlEscaped, "non-ASCII byte octal escapes are exact")
+    testing.AssertEqualString("1.0E3", emit_c.floatLitC("1E3"), "uppercase exponent gains a decimal point")
+    upperHex, _, upperOK := emit_c.parseUInt64Literal("0xFF")
+    testing.AssertTrue(upperOK, "uppercase hexadecimal digits parse")
+    testing.AssertEqualInt(255, int(upperHex), "uppercase hexadecimal value")
+
+    cg.currentFile = ""
+    emit_c.posError(&cg, "", 0, 0, "bare diagnostic")
+    testing.AssertTrue(errsContain(cg.errors, "<unknown>: error: bare diagnostic"), "unknown file and zero line use fallback format")
+    emit_c.capabilityErrorAt(&cg, "", 7, 3, "spawn")
+    testing.AssertTrue(errsContain(cg.errors, "requires capability `threads`"), "capability fallback diagnostic emitted")
+
+    cg.target.threads = false
+    spawnStmt := ast.Stmt{kind: ast.ST_SPAWN, filePath: "internal.skink", line: 8, col: 1}
+    emit_c.capabilityErrorStmt(&cg, spawnStmt, "spawn")
+    testing.AssertTrue(errsContain(cg.errors, "spawn requires capability `threads`"), "threadless spawn uses capability diagnostic")
+
+    emit_c.bindLocal(&cg, "")
+    emit_c.emitScopeReleases(&cg)
+    testing.AssertEqualString("int32_t", emit_c.ownedTypeBase("int32_t"), "unowned type names sanitize unchanged")
+    testing.AssertEqualString("value", emit_c.retainExprForType("int32_t", "value"), "unowned values need no retain wrapper")
+}
+
+// TestInternalExpressionTypeEdges directly covers missing checker-type
+// invariants and every callResultType reconstruction branch. These states
+// are compiler-internal error paths; the canonical checker normally prevents
+// them in valid source programs.
+pub fn TestInternalExpressionTypeEdges() {
+    _, _, cg := newInternalTestCG()
+    cg.currentFile = "internal.skink"
+    cg.exprCtx = ""
+    intT := checker.builtinType("int")
+
+    missing := ast.Expr{kind: ast.EX_INT, line: 20, col: 1}
+    missingT := emit_c.exprType(&cg, missing)
+    testing.AssertEqualInt(0, missingT.kind, "missing checker type returns the zero type after diagnosis")
+    testing.AssertTrue(errsContain(cg.errors, "internal error: checker has no type for expression"), "missing type is an internal error")
+
+    nonCall := ast.Expr{kind: ast.EX_INT, line: 21, col: 1}
+    _ = emit_c.callResultType(&cg, nonCall)
+    testing.AssertTrue(errsContain(cg.errors, "internal error: checker has no type for expression"), "non-call fallback also diagnoses missing type")
+
+    calleeValue := ast.Expr{kind: ast.EX_IDENT, line: 22, col: 3}
+    calleeValue.ident = "x"
+    cg.checker.exprTypes.Set(checker.pubExprKey("internal.skink", "", 22, 3), intT)
+    callValue := ast.Expr{kind: ast.EX_CALL, line: 22, col: 1}
+    callValue.callFunc = []ast.Expr{calleeValue}
+    _ = emit_c.callResultType(&cg, callValue)
+
+    calleeOne := ast.Expr{kind: ast.EX_IDENT, line: 23, col: 3}
+    calleeOne.ident = "one"
+    oneFn := checker.functionType([]checker.TType{}, []checker.TType{intT})
+    cg.checker.exprTypes.Set(checker.pubExprKey("internal.skink", "", 23, 3), oneFn)
+    callOne := ast.Expr{kind: ast.EX_CALL, line: 23, col: 1}
+    callOne.callFunc = []ast.Expr{calleeOne}
+    oneT := emit_c.callResultType(&cg, callOne)
+    testing.AssertEqualString("int", emit_c.typeName(oneT), "single function return is reconstructed")
+
+    calleeVoid := ast.Expr{kind: ast.EX_IDENT, line: 24, col: 3}
+    calleeVoid.ident = "v"
+    voidFn := checker.functionType([]checker.TType{}, []checker.TType{})
+    cg.checker.exprTypes.Set(checker.pubExprKey("internal.skink", "", 24, 3), voidFn)
+    callVoid := ast.Expr{kind: ast.EX_CALL, line: 24, col: 1}
+    callVoid.callFunc = []ast.Expr{calleeVoid}
+    _ = emit_c.callResultType(&cg, callVoid)
+}
+
+// TestInternalIdentifierResolutionEdges covers constant, enum-variant,
+// global, function-value, generic-value, and unresolved identifier branches
+// that are difficult to reach after the canonical checker's own validation.
+pub fn TestInternalIdentifierResolutionEdges() {
+    _, _, cg := newInternalTestCG()
+    cg.currentFile = "internal.skink"
+
+    genericType := ast.Type{kind: ast.TY_NAMED}
+    genericType.name = "int"
+    genericIdent := ast.Expr{kind: ast.EX_IDENT, line: 30, col: 1}
+    genericIdent.ident = "identity"
+    genericIdent.genericArgs = []ast.Type{genericType}
+    testing.AssertEqualString("0", emit_c.emitIdentifier(&cg, genericIdent), "generic identifier values are rejected")
+    testing.AssertTrue(errsContain(cg.errors, "generic function/type values"), "generic identifier diagnostic emitted")
+
+    cg.currentModule = "main"
+    cg.consts["BareConst"] = true
+    bareConst := ast.Expr{kind: ast.EX_IDENT, line: 31, col: 1}
+    bareConst.ident = "BareConst"
+    testing.AssertEqualString("BareConst", emit_c.emitIdentifier(&cg, bareConst), "bare constant resolves")
+
+    cg.variants["BareVariant"] = true
+    bareVariant := ast.Expr{kind: ast.EX_IDENT, line: 32, col: 1}
+    bareVariant.ident = "BareVariant"
+    testing.AssertEqualString("BareVariant", emit_c.emitIdentifier(&cg, bareVariant), "bare variant falls back to its own macro")
+
+    cg.variants["helper.QualifiedVariant"] = true
+    cg.structs["helper.QualifiedVariant"] = true
+    cg.currentModule = "helper"
+    qualifiedVariant := ast.Expr{kind: ast.EX_IDENT, line: 33, col: 1}
+    qualifiedVariant.ident = "QualifiedVariant"
+    testing.AssertEqualString("helper_QualifiedVariant", emit_c.emitIdentifier(&cg, qualifiedVariant), "module-qualified variant resolves")
+
+    cg.globals["bareGlobal"] = true
+    cg.currentModule = "main"
+    bareGlobal := ast.Expr{kind: ast.EX_IDENT, line: 34, col: 1}
+    bareGlobal.ident = "bareGlobal"
+    testing.AssertEqualString("_skink_g_bareGlobal", emit_c.emitIdentifier(&cg, bareGlobal), "bare global resolves")
+
+    cg.globals["helper.qualifiedGlobal"] = true
+    cg.currentModule = "helper"
+    qualifiedGlobal := ast.Expr{kind: ast.EX_IDENT, line: 35, col: 1}
+    qualifiedGlobal.ident = "qualifiedGlobal"
+    testing.AssertEqualString("_skink_g_helper_qualifiedGlobal", emit_c.emitIdentifier(&cg, qualifiedGlobal), "module-qualified global resolves")
+
+    cg.fns["helper.valueFunction"] = true
+    fnValue := ast.Expr{kind: ast.EX_IDENT, line: 36, col: 1}
+    fnValue.ident = "valueFunction"
+    testing.AssertEqualString("0", emit_c.emitIdentifier(&cg, fnValue), "function values are rejected")
+    testing.AssertTrue(errsContain(cg.errors, "function values"), "function value diagnostic emitted")
+
+    unknown := ast.Expr{kind: ast.EX_IDENT, line: 37, col: 1}
+    unknown.ident = "missingName"
+    testing.AssertEqualString("0", emit_c.emitIdentifier(&cg, unknown), "unknown identifiers are rejected")
+    testing.AssertTrue(errsContain(cg.errors, "identifier 'missingName'"), "unknown identifier diagnostic emitted")
+    testing.AssertEqualString("fallback", emit_c.variantCName(&cg, "fallback"), "variant without owner uses bare macro name")
+}
+
+// recordExprType is a small internal-test helper for inserting a semantic
+// type into the checker's position-keyed metadata table. It lets emitter
+// tests construct precise internal states without relying on the canonical
+// parser/checker to accept deliberately malformed or defensive cases.
+fn recordExprType(cg: *emit_c.CG, lineNo: int, col: int, typ: checker.TType) {
+    cg.checker.exprTypes.Set(checker.pubExprKey("internal.skink", "", lineNo, col), typ)
+}
+
+// TestInternalExpressionLoweringEdges covers defensive expression-lowering
+// branches that valid canonical programs either cannot reach or reach only
+// after the frontend has already emitted its own diagnostic: malformed
+// calls, invalid mapped-call operands, unsupported operator/type pairs,
+// malformed field access, invalid aggregate literals, error-propagation
+// shape validation, duplicate hoisting, missing literal text, narrow unary
+// promotion, and the final unknown-expression fallback.
+pub fn TestInternalExpressionLoweringEdges() {
+    _, _, cg := newInternalTestCG()
+    cg.currentFile = "internal.skink"
+    cg.exprCtx = ""
+    intT := checker.builtinType("int")
+    stringT := checker.builtinType("string")
+    uint8T := checker.builtinType("uint8")
+    errorT := checker.namedType("errors.Error")
+
+    // GPIO validation ignores non-literals but diagnoses negative literals.
+    cg.target.gpioCount = 14
+    nonLiteralPin := ast.Expr{kind: ast.EX_IDENT, line: 40, col: 8}
+    nonLiteralPin.ident = "pin"
+    gpioNonLiteral := ast.Expr{kind: ast.EX_CALL, line: 40, col: 1}
+    gpioNonLiteral.callArgs = []ast.Expr{nonLiteralPin}
+    emit_c.validateGpioCall(&cg, gpioNonLiteral)
+    pinMag := ast.Expr{kind: ast.EX_INT, line: 41, col: 9}
+    pinMag.intVal = 2
+    pinNeg := ast.Expr{kind: ast.EX_PREFIX, line: 41, col: 8}
+    pinNeg.prefixOp = "-"
+    pinNeg.prefixRight = []ast.Expr{pinMag}
+    gpioNegative := ast.Expr{kind: ast.EX_CALL, line: 41, col: 1}
+    gpioNegative.callArgs = []ast.Expr{pinNeg}
+    emit_c.validateGpioCall(&cg, gpioNegative)
+    testing.AssertTrue(errsContain(cg.errors, "GPIO pin -2 is outside board"), "negative literal GPIO pin diagnosed")
+
+    // len() with a non-string operand is normally rejected by the checker;
+    // the emitter's independent guard must still be explicit.
+    lenArg := ast.Expr{kind: ast.EX_IDENT, line: 42, col: 8}
+    lenArg.ident = "n"
+    recordExprType(&cg, 42, 8, intT)
+    lenCall := ast.Expr{kind: ast.EX_CALL, line: 42, col: 1}
+    lenCall.callArgs = []ast.Expr{lenArg}
+    lenText, lenMapped := emit_c.emitMappedCall(&cg, lenCall, "len")
+    testing.AssertTrue(lenMapped, "len is recognized as a mapped call")
+    testing.AssertEqualString("0", lenText, "non-string len emits dead placeholder text after diagnosis")
+    testing.AssertTrue(errsContain(cg.errors, "len is implemented only for strings"), "non-string len diagnostic emitted")
+
+    malformedCall := ast.Expr{kind: ast.EX_CALL, line: 43, col: 1}
+    testing.AssertEqualString("0", emit_c.emitCall(&cg, malformedCall), "malformed calls are rejected")
+    testing.AssertTrue(errsContain(cg.errors, "malformed call"), "malformed call diagnostic emitted")
+
+    indirectCallee := ast.Expr{kind: ast.EX_INT, line: 44, col: 3}
+    indirectCallee.intVal = 1
+    indirectCall := ast.Expr{kind: ast.EX_CALL, line: 44, col: 1}
+    indirectCall.callFunc = []ast.Expr{indirectCallee}
+    testing.AssertEqualString("0", emit_c.emitCall(&cg, indirectCall), "non-name calls are rejected")
+    testing.AssertTrue(errsContain(cg.errors, "indirect or non-name function calls"), "indirect call diagnostic emitted")
+
+    // Unsupported operator spellings and unsupported operand/type pairs must
+    // remain diagnostics even if internal metadata reaches the emitter.
+    badInfix := ast.Expr{kind: ast.EX_INFIX, line: 45, col: 1}
+    badInfix.infixOp = "??"
+    testing.AssertEqualString("0", emit_c.emitInfix(&cg, badInfix), "unknown infix operator rejected")
+    testing.AssertTrue(errsContain(cg.errors, "infix operator '??'"), "unknown infix diagnostic emitted")
+
+    leftArr := ast.Expr{kind: ast.EX_INT, line: 46, col: 5}
+    leftArr.intVal = 1
+    rightArr := ast.Expr{kind: ast.EX_INT, line: 46, col: 9}
+    rightArr.intVal = 1
+    arrT := checker.arrayType(intT)
+    recordExprType(&cg, 46, 5, arrT)
+    recordExprType(&cg, 46, 9, arrT)
+    arrEq := ast.Expr{kind: ast.EX_INFIX, line: 46, col: 1}
+    arrEq.infixOp = "=="
+    arrEq.infixLeft = []ast.Expr{leftArr}
+    arrEq.infixRight = []ast.Expr{rightArr}
+    testing.AssertEqualString("0", emit_c.emitInfix(&cg, arrEq), "array equality rejected")
+    testing.AssertTrue(errsContain(cg.errors, "equality for values of type"), "array equality diagnostic emitted")
+
+    leftStr := ast.Expr{kind: ast.EX_INT, line: 47, col: 5}
+    rightStr := ast.Expr{kind: ast.EX_INT, line: 47, col: 9}
+    recordExprType(&cg, 47, 5, stringT)
+    recordExprType(&cg, 47, 9, stringT)
+    strMod := ast.Expr{kind: ast.EX_INFIX, line: 47, col: 1}
+    strMod.infixOp = "%"
+    strMod.infixLeft = []ast.Expr{leftStr}
+    strMod.infixRight = []ast.Expr{rightStr}
+    testing.AssertEqualString("0", emit_c.emitInfix(&cg, strMod), "string modulo rejected")
+    testing.AssertTrue(errsContain(cg.errors, "operator '%' for type"), "invalid operand type diagnostic emitted")
+
+    malformedField := ast.Expr{kind: ast.EX_FIELD, line: 48, col: 1}
+    malformedField.fieldName = "x"
+    testing.AssertEqualString("0", emit_c.emitField(&cg, malformedField), "malformed field access rejected")
+    testing.AssertTrue(errsContain(cg.errors, "malformed field access"), "malformed field diagnostic emitted")
+
+    testing.AssertEqualString("SkinkStr", emit_c.structLiteralFieldCType(&cg, intT, "errors_Error", "message", malformedField), "errors.Error message field maps to string")
+    testing.AssertEqualString("", emit_c.structLiteralFieldCType(&cg, intT, "struct Box", "x", malformedField), "non-named literal type has no field type")
+    missingNamed := checker.namedType("Missing")
+    testing.AssertEqualString("", emit_c.structLiteralFieldCType(&cg, missingNamed, "struct Missing", "x", malformedField), "missing struct declaration has no field type")
+    boxDecl := ast.newDecl(ast.ST_STRUCT)
+    boxStmt := ast.Stmt{kind: ast.ST_STRUCT, decl: boxDecl}
+    cg.structDecls["Box"] = boxStmt
+    boxNamed := checker.namedType("Box")
+    testing.AssertEqualString("", emit_c.structLiteralFieldCType(&cg, boxNamed, "struct Box", "missing", malformedField), "missing field has no lowered type")
+
+    badStructLit := ast.Expr{kind: ast.EX_STRUCT_LIT, line: 49, col: 1}
+    recordExprType(&cg, 49, 1, intT)
+    testing.AssertEqualString("0", emit_c.emitStructLit(&cg, badStructLit), "non-struct literal type rejected")
+    testing.AssertTrue(errsContain(cg.errors, "struct literal of type"), "struct literal type diagnostic emitted")
+
+    badTuple := ast.Expr{kind: ast.EX_TUPLE, line: 50, col: 1}
+    recordExprType(&cg, 50, 1, intT)
+    testing.AssertEqualString("0", emit_c.emitTupleExpr(&cg, badTuple), "non-tuple expression type rejected")
+    testing.AssertTrue(errsContain(cg.errors, "tuple expression of type"), "tuple type diagnostic emitted")
+
+    // Error-propagation validation: non-call target, single return, non-error
+    // final return, unsupported result type, and missing enclosing error.
+    nonCallProp := ast.Expr{kind: ast.EX_ERROR_PROP, line: 51, col: 1}
+    nonCallProp.postfixTarget = []ast.Expr{leftArr}
+    testing.AssertEqualString("0", emit_c.emitErrorPropTemp(&cg, nonCallProp), "? on a non-call rejected")
+    testing.AssertTrue(errsContain(cg.errors, "? can only be applied to function calls"), "non-call ? diagnostic emitted")
+
+    callSingle := ast.Expr{kind: ast.EX_CALL, line: 52, col: 3}
+    recordExprType(&cg, 52, 3, intT)
+    propSingle := ast.Expr{kind: ast.EX_ERROR_PROP, line: 52, col: 1}
+    propSingle.postfixTarget = []ast.Expr{callSingle}
+    testing.AssertEqualString("0", emit_c.emitErrorPropTemp(&cg, propSingle), "single-return ? rejected")
+    testing.AssertTrue(errsContain(cg.errors, "? requires a callee returning multiple values"), "single-return ? diagnostic emitted")
+
+    callWrongErr := ast.Expr{kind: ast.EX_CALL, line: 53, col: 3}
+    recordExprType(&cg, 53, 3, checker.tupleType([]checker.TType{intT, intT}))
+    propWrongErr := ast.Expr{kind: ast.EX_ERROR_PROP, line: 53, col: 1}
+    propWrongErr.postfixTarget = []ast.Expr{callWrongErr}
+    testing.AssertEqualString("0", emit_c.emitErrorPropTemp(&cg, propWrongErr), "non-error final tuple element rejected")
+    testing.AssertTrue(errsContain(cg.errors, "callee error type to be errors.Error"), "wrong error type diagnostic emitted")
+
+    tupleOK := checker.tupleType([]checker.TType{intT, errorT})
+    callVoidResult := ast.Expr{kind: ast.EX_CALL, line: 54, col: 3}
+    recordExprType(&cg, 54, 3, tupleOK)
+    propVoid := ast.Expr{kind: ast.EX_ERROR_PROP, line: 54, col: 1}
+    propVoid.postfixTarget = []ast.Expr{callVoidResult}
+    recordExprType(&cg, 54, 1, checker.voidType())
+    testing.AssertEqualString("0", emit_c.emitErrorPropTemp(&cg, propVoid), "void ? result rejected")
+    testing.AssertTrue(errsContain(cg.errors, "? result type is not supported"), "void ? result diagnostic emitted")
+
+    callNoOuter := ast.Expr{kind: ast.EX_CALL, line: 55, col: 3}
+    recordExprType(&cg, 55, 3, tupleOK)
+    propNoOuter := ast.Expr{kind: ast.EX_ERROR_PROP, line: 55, col: 1}
+    propNoOuter.postfixTarget = []ast.Expr{callNoOuter}
+    recordExprType(&cg, 55, 1, intT)
+    cg.curRetElems = []string{}
+    testing.AssertEqualString("0", emit_c.emitErrorPropTemp(&cg, propNoOuter), "? without enclosing error return rejected")
+    testing.AssertTrue(errsContain(cg.errors, "enclosing function to return errors.Error"), "missing enclosing error diagnostic emitted")
+
+    // Duplicate hoisting is a no-op; missing float source text, unknown
+    // prefix operators, and unknown expression kinds remain explicit errors.
+    hoistExpr := ast.Expr{kind: ast.EX_INT, line: 56, col: 1}
+    hoistKey := emit_c.exprTempKey(&cg, hoistExpr)
+    cg.tempExprs[hoistKey] = "existing"
+    emit_c.hoistExpressionTemps(&cg, hoistExpr)
+    testing.AssertEqualString("existing", cg.tempExprs[hoistKey], "duplicate hoist leaves existing temporary unchanged")
+
+    badFloat := ast.Expr{kind: ast.EX_FLOAT, line: 57, col: 1}
+    testing.AssertEqualString("0", emit_c.emitExpr(&cg, badFloat), "float literal without source text rejected")
+    testing.AssertTrue(errsContain(cg.errors, "float literal missing its source text"), "missing float text diagnostic emitted")
+
+    narrowInner := ast.Expr{kind: ast.EX_INT, line: 58, col: 4}
+    narrowInner.intVal = 1
+    narrowInner.strVal = "1"
+    narrowPrefix := ast.Expr{kind: ast.EX_PREFIX, line: 58, col: 1}
+    narrowPrefix.prefixOp = "~"
+    narrowPrefix.prefixRight = []ast.Expr{narrowInner}
+    recordExprType(&cg, 58, 1, uint8T)
+    narrowOut := emit_c.emitExpr(&cg, narrowPrefix)
+    testing.AssertContains(narrowOut, "uint32_t", "narrow unsigned unary result promotes before the operation")
+
+    badPrefix := ast.Expr{kind: ast.EX_PREFIX, line: 59, col: 1}
+    badPrefix.prefixOp = "++"
+    badPrefix.prefixRight = []ast.Expr{narrowInner}
+    testing.AssertEqualString("0", emit_c.emitExpr(&cg, badPrefix), "unknown prefix operator rejected")
+    testing.AssertTrue(errsContain(cg.errors, "prefix operator '++'"), "unknown prefix diagnostic emitted")
+
+    unknownExpr := ast.Expr{kind: 999, line: 60, col: 1}
+    testing.AssertEqualString("0", emit_c.emitExpr(&cg, unknownExpr), "unknown expression kind rejected")
+    testing.AssertTrue(errsContain(cg.errors, "expression kind 999"), "unknown expression diagnostic emitted")
+}
+
+// TestInternalStatementValidationEdges covers malformed statement shapes and
+// assignment/control-flow validation branches that the canonical parser or
+// checker normally rejects before emission. They are intentional defensive
+// tests: if internal metadata is corrupted or a future frontend shape reaches
+// the emitter, the failure must remain explicit and source-positioned.
+pub fn TestInternalStatementValidationEdges() {
+    _, _, cg := newInternalTestCG()
+    cg.currentFile = "internal.skink"
+    cg.exprCtx = ""
+    intT := checker.builtinType("int")
+    stringT := checker.builtinType("string")
+    errorT := checker.namedType("errors.Error")
+
+    malformedVar := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 70, col: 1}
+    testing.AssertEqualString("int32_t _error", emit_c.varFragment(&cg, malformedVar), "nameless variable declaration is rejected")
+    testing.AssertTrue(errsContain(cg.errors, "malformed variable declaration"), "malformed variable diagnostic emitted")
+
+    multiVar := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 71, col: 1}
+    multiVar.varName = "x"
+    multiVar.varNames = []string{"x", "y"}
+    testing.AssertEqualString("int32_t x", emit_c.varFragment(&cg, multiVar), "legacy multi-name variable shape is rejected")
+    testing.AssertTrue(errsContain(cg.errors, "multiple-value variable declarations"), "multi-name variable diagnostic emitted")
+
+    noTypeVar := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 72, col: 1}
+    noTypeVar.varName = "x"
+    _ = emit_c.varFragment(&cg, noTypeVar)
+    testing.AssertTrue(errsContain(cg.errors, "variable declaration needs a type or initializer"), "missing variable type diagnostic emitted")
+
+    voidType := ast.Type{kind: ast.TY_NAMED}
+    voidType.name = "void"
+    voidVar := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 73, col: 1}
+    voidVar.varName = "v"
+    voidVar.varType = []ast.Type{voidType}
+    _ = emit_c.varFragment(&cg, voidVar)
+    testing.AssertTrue(errsContain(cg.errors, "variable 'v' cannot have void type"), "void variable diagnostic emitted")
+
+    // Multi-RHS tuple declarations cover blank targets and owned-element
+    // retain insertion. Metadata deliberately says string because this test
+    // exercises the ownership decision rather than integer expression text.
+    rhsBlank := ast.Expr{kind: ast.EX_INT, line: 74, col: 6}
+    rhsBlank.intVal = 1
+    rhsBlank.strVal = "1"
+    rhsOwned := ast.Expr{kind: ast.EX_INT, line: 74, col: 10}
+    rhsOwned.intVal = 2
+    rhsOwned.strVal = "2"
+    recordExprType(&cg, 74, 6, stringT)
+    recordExprType(&cg, 74, 10, stringT)
+    tupleVarValues := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 74, col: 1}
+    tupleVarValues.varNames = []string{"_", "ownedOut"}
+    tupleVarValues.varValue = []ast.Expr{rhsBlank, rhsOwned}
+    emit_c.emitTupleVarDecl(&cg, tupleVarValues)
+
+    tupleVarMissing := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 75, col: 1}
+    tupleVarMissing.varNames = []string{"x", "y"}
+    emit_c.emitTupleVarDecl(&cg, tupleVarMissing)
+    testing.AssertTrue(errsContain(cg.errors, "multiple-value declaration needs one tuple value or one value per name"), "missing tuple declaration value diagnostic emitted")
+
+    oneValue := ast.Expr{kind: ast.EX_INT, line: 76, col: 8}
+    oneValue.intVal = 1
+    oneValue.strVal = "1"
+    recordExprType(&cg, 76, 8, intT)
+    tupleVarWrong := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 76, col: 1}
+    tupleVarWrong.varNames = []string{"x", "y"}
+    tupleVarWrong.varValue = []ast.Expr{oneValue}
+    emit_c.emitTupleVarDecl(&cg, tupleVarWrong)
+    testing.AssertTrue(errsContain(cg.errors, "multiple-value declaration requires a tuple value"), "wrong tuple declaration shape diagnostic emitted")
+
+    // Forced-type assignment coverage includes string += (currently rejected
+    // by the canonical checker but implemented by the emitter contract),
+    // errors.Error nil normalization, and unknown compound operators.
+    emit_c.pushScope(&cg)
+    emit_c.bindLocalType(&cg, "s", "SkinkStr")
+    strTarget := ast.Expr{kind: ast.EX_IDENT, line: 77, col: 1}
+    strTarget.ident = "s"
+    recordExprType(&cg, 77, 1, stringT)
+    assignStmt := ast.Stmt{kind: ast.ST_ASSIGN, filePath: "internal.skink", line: 77, col: 1}
+    emit_c.emitAssignValueTextCT(&cg, strTarget, "rhs", "+=", false, assignStmt, "SkinkStr")
+    testing.AssertContains(cg.body.String(), "skink_str_move_assign(&s,skink_str_concat(s,rhs));", "string += uses consuming move assignment")
+
+    errTarget := ast.Expr{kind: ast.EX_IDENT, line: 78, col: 1}
+    errTarget.ident = "s"
+    recordExprType(&cg, 78, 1, errorT)
+    emit_c.emitAssignValueTextCT(&cg, errTarget, "nil", "=", true, assignStmt, "errors_Error")
+    testing.AssertContains(cg.body.String(), "skink_str_lit(\"\",0)", "nil error assignment normalizes to an empty message")
+
+    intTarget := ast.Expr{kind: ast.EX_IDENT, line: 79, col: 1}
+    intTarget.ident = "s"
+    recordExprType(&cg, 79, 1, intT)
+    emit_c.emitAssignValueTextCT(&cg, intTarget, "1", "??=", false, assignStmt, "int32_t")
+    testing.AssertTrue(errsContain(cg.errors, "assignment operator '??='"), "unknown assignment operator diagnostic emitted")
+
+    malformedAssign := ast.Stmt{kind: ast.ST_ASSIGN, filePath: "internal.skink", line: 80, col: 1}
+    emit_c.emitAssign(&cg, malformedAssign)
+    testing.AssertTrue(errsContain(cg.errors, "multi-target or multi-value assignment"), "malformed scalar assignment diagnostic emitted")
+
+    tupleBadOp := ast.Stmt{kind: ast.ST_TUPLEASSIGN, filePath: "internal.skink", line: 81, col: 1}
+    tupleBadOp.assignOp = "+="
+    emit_c.emitTupleAssign(&cg, tupleBadOp)
+    testing.AssertTrue(errsContain(cg.errors, "tuple assignment requires the plain '=' operator"), "tuple assignment operator diagnostic emitted")
+    tupleNoTargets := ast.Stmt{kind: ast.ST_TUPLEASSIGN, filePath: "internal.skink", line: 82, col: 1}
+    tupleNoTargets.assignOp = "="
+    emit_c.emitTupleAssign(&cg, tupleNoTargets)
+    testing.AssertTrue(errsContain(cg.errors, "malformed tuple assignment"), "empty tuple assignment diagnostic emitted")
+    tupleNoValues := ast.Stmt{kind: ast.ST_TUPLEASSIGN, filePath: "internal.skink", line: 83, col: 1}
+    tupleNoValues.assignOp = "="
+    tupleNoValues.tupleTargets = []ast.Expr{intTarget}
+    emit_c.emitTupleAssign(&cg, tupleNoValues)
+    testing.AssertTrue(errsContain(cg.errors, "tuple assignment needs one tuple value or one value per target"), "missing tuple assignment value diagnostic emitted")
+    tupleWrongValue := ast.Stmt{kind: ast.ST_TUPLEASSIGN, filePath: "internal.skink", line: 84, col: 1}
+    tupleWrongValue.assignOp = "="
+    tupleWrongValue.tupleTargets = []ast.Expr{intTarget}
+    tupleWrongValue.assignValue = []ast.Expr{oneValue}
+    emit_c.emitTupleAssign(&cg, tupleWrongValue)
+    testing.AssertTrue(errsContain(cg.errors, "tuple assignment requires a tuple value"), "wrong tuple assignment shape diagnostic emitted")
+
+    // Control-flow malformed shapes and fallbacks.
+    ifNoCond := ast.Stmt{kind: ast.ST_IF, filePath: "internal.skink", line: 85, col: 1}
+    emit_c.emitStmt(&cg, ifNoCond)
+    testing.AssertTrue(errsContain(cg.errors, "if statement without a condition"), "missing if condition diagnostic emitted")
+    whileNoCond := ast.Stmt{kind: ast.ST_WHILE, filePath: "internal.skink", line: 86, col: 1}
+    emit_c.emitStmt(&cg, whileNoCond)
+    testing.AssertTrue(errsContain(cg.errors, "while statement without a condition"), "missing while condition diagnostic emitted")
+    untilNoCond := ast.Stmt{kind: ast.ST_UNTIL, filePath: "internal.skink", line: 87, col: 1}
+    emit_c.emitStmt(&cg, untilNoCond)
+    testing.AssertTrue(errsContain(cg.errors, "until statement without a condition"), "missing until condition diagnostic emitted")
+    continueStmt := ast.Stmt{kind: ast.ST_CONTINUE, filePath: "internal.skink", line: 88, col: 1}
+    cg.loopContDepth = []int{}
+    emit_c.emitStmt(&cg, continueStmt)
+    testing.AssertContains(cg.body.String(), "continue;", "loop-less internal continue falls back to C continue")
+
+    badReturn := ast.Stmt{kind: ast.ST_RETURN, filePath: "internal.skink", line: 89, col: 1}
+    badReturn.returnValues = []ast.Expr{oneValue, oneValue}
+    cg.curRetElems = []string{}
+    emit_c.emitStmt(&cg, badReturn)
+    testing.AssertTrue(errsContain(cg.errors, "return value count does not match"), "multi-return count diagnostic emitted")
+
+    unknownStmt := ast.Stmt{kind: 999, filePath: "internal.skink", line: 90, col: 1}
+    emit_c.emitStmt(&cg, unknownStmt)
+    testing.AssertTrue(errsContain(cg.errors, "statement kind 999"), "unknown statement diagnostic emitted")
+}
+
+// TestInternalDeclarationValidationEdges covers declaration-scanning,
+// method-validation, struct-topology, global-validation, tuple-scanning, and
+// module-context fallback branches that are primarily internal invariants.
+pub fn TestInternalDeclarationValidationEdges() {
+    _, _, cg := newInternalTestCG()
+    cg.currentFile = "internal.skink"
+
+    boxType := ast.Type{kind: ast.TY_NAMED}
+    boxType.name = "Box"
+    fnDecl := ast.newDecl(ast.ST_FN)
+    fnDecl.fnName = "receiverFn"
+    fnDecl.fnHasBody = true
+    fnDecl.fnReceiver = []ast.Type{boxType}
+    fnStmt := ast.Stmt{kind: ast.ST_FN, decl: fnDecl, filePath: "internal.skink", line: 100, col: 1}
+    emit_c.validateFunction(&cg, fnStmt)
+    testing.AssertTrue(errsContain(cg.errors, "receiver-clause methods are not yet implemented"), "receiver-clause function diagnostic emitted")
+
+    externMethod := ast.newDecl(ast.ST_FN)
+    externMethod.fnName = "Raw"
+    externMethod.fnIsExtern = true
+    emit_c.validateMethod(&cg, "Box", externMethod, fnStmt)
+    testing.AssertTrue(errsContain(cg.errors, "extern methods are not supported"), "extern method diagnostic emitted")
+    testing.AssertTrue(emit_c.methodSelfTypeMatches("Box", boxType), "matching named type is a valid self receiver")
+    otherType := ast.Type{kind: ast.TY_NAMED}
+    otherType.name = "Other"
+    testing.AssertFalse(emit_c.methodSelfTypeMatches("Box", otherType), "different named type is not a self receiver")
+
+    missingRet := ast.Type{kind: ast.TY_NAMED}
+    missingRet.name = "Missing"
+    badRet := ast.newDecl(ast.ST_FN)
+    badRet.fnName = "badret"
+    badRet.fnHasBody = true
+    badRet.fnRetTypes = []ast.Type{missingRet}
+    badRetStmt := ast.Stmt{kind: ast.ST_FN, decl: badRet, filePath: "internal.skink", line: 101, col: 1}
+    emit_c.emitFunction(&cg, badRetStmt)
+    testing.AssertTrue(errsContain(cg.errors, "unsupported or unknown type 'Missing'"), "unsupported return type diagnostic emitted")
+
+    emit_c.emitStructTopo(&cg, "MissingStruct")
+    cycleDecl := ast.newDecl(ast.ST_STRUCT)
+    cycleDecl.structName = "Cycle"
+    cycleStmt := ast.Stmt{kind: ast.ST_STRUCT, decl: cycleDecl, filePath: "internal.skink", line: 102, col: 1}
+    cg.structDecls["Cycle"] = cycleStmt
+    cg.structState["Cycle"] = 1
+    emit_c.emitStructTopo(&cg, "Cycle")
+    testing.AssertTrue(errsContain(cg.errors, "cyclic by-value struct dependency"), "cyclic struct dependency diagnostic emitted")
+
+    malformedField := ast.Field{name: "bad"}
+    malformedDecl := ast.newDecl(ast.ST_STRUCT)
+    malformedDecl.structName = "Malformed"
+    malformedDecl.structFields = []ast.Field{malformedField}
+    malformedStmt := ast.Stmt{kind: ast.ST_STRUCT, decl: malformedDecl, filePath: "internal.skink", line: 103, col: 1}
+    cg.structDecls["Malformed"] = malformedStmt
+    cg.structState["Malformed"] = 0
+    emit_c.emitStructTopo(&cg, "Malformed")
+    testing.AssertTrue(errsContain(cg.errors, "struct field 'bad' in 'Malformed' has a malformed type"), "malformed struct field type diagnostic emitted")
+
+    unknownFieldType := ast.Type{kind: ast.TY_NAMED}
+    unknownFieldType.name = "MissingFieldType"
+    unknownField := ast.Field{name: "x"}
+    unknownField.typ = []ast.Type{unknownFieldType}
+    unknownDecl := ast.newDecl(ast.ST_STRUCT)
+    unknownDecl.structName = "UnknownField"
+    unknownDecl.structFields = []ast.Field{unknownField}
+    unknownStmt := ast.Stmt{kind: ast.ST_STRUCT, decl: unknownDecl, filePath: "internal.skink", line: 104, col: 1}
+    emit_c.emitStructDef(&cg, unknownStmt)
+    testing.AssertTrue(errsContain(cg.errors, "unsupported or unknown type 'MissingFieldType'"), "unknown struct field type diagnostic emitted")
+
+    badConstInner := ast.Expr{kind: ast.EX_INT}
+    badConstInner.strVal = "not-an-int"
+    badConstNeg := ast.Expr{kind: ast.EX_PREFIX}
+    badConstNeg.prefixOp = "-"
+    badConstNeg.prefixRight = []ast.Expr{badConstInner}
+    _, badConstOK := emit_c.constIntText(badConstNeg)
+    testing.AssertFalse(badConstOK, "negative malformed integer constant rejected")
+
+    cg.currentModule = "helper"
+    testing.AssertEqualString("helper.g", emit_c.globalKey(&cg, "g"), "non-main globals are module qualified")
+    malformedGlobal := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 105, col: 1}
+    _, malformedGlobalOK := emit_c.globalVarName(&cg, malformedGlobal)
+    testing.AssertFalse(malformedGlobalOK, "nameless global rejected")
+    testing.AssertTrue(errsContain(cg.errors, "malformed global variable declaration"), "malformed global diagnostic emitted")
+    multiGlobal := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 106, col: 1}
+    multiGlobal.varName = "x"
+    multiGlobal.varNames = []string{"x", "y"}
+    _, multiGlobalOK := emit_c.globalVarName(&cg, multiGlobal)
+    testing.AssertFalse(multiGlobalOK, "multi-name global rejected")
+    testing.AssertTrue(errsContain(cg.errors, "multiple-value global variable declarations"), "multi-name global diagnostic emitted")
+    missingGlobalType := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 107, col: 1}
+    missingGlobalType.varName = "x"
+    _ = emit_c.globalCType(&cg, missingGlobalType)
+    testing.AssertTrue(errsContain(cg.errors, "global variable declaration needs a type or initializer"), "missing global type diagnostic emitted")
+    voidGlobal := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 108, col: 1}
+    voidGlobal.varName = "v"
+    voidType2 := ast.Type{kind: ast.TY_NAMED}
+    voidType2.name = "void"
+    voidGlobal.varType = []ast.Type{voidType2}
+    _ = emit_c.globalCType(&cg, voidGlobal)
+    testing.AssertTrue(errsContain(cg.errors, "global variable cannot have void type"), "void global diagnostic emitted")
+    emit_c.emitGlobalDef(&cg, malformedGlobal)
+
+    moduleDecl := ast.newDecl(ast.ST_MODULE)
+    moduleStmt := ast.Stmt{kind: ast.ST_MODULE, decl: moduleDecl, filePath: "internal.skink", line: 109, col: 1}
+    emit_c.setDeclContext(&cg, moduleStmt)
+    testing.AssertEqualString("main", cg.currentModule, "empty declaration module falls back to main")
+
+    guard := ast.Expr{kind: ast.EX_INT, line: 110, col: 5}
+    arm := ast.MatchArm{}
+    arm.guard = []ast.Expr{guard}
+    matchExpr := ast.Expr{kind: ast.EX_MATCH_EXPR, line: 110, col: 1}
+    matchExpr.matchExprArms = []ast.MatchArm{arm}
+    emit_c.scanTupleShapesInExpr(&cg, matchExpr)
+}
+
+// TestInternalCallFieldAndProgramEdges covers ordinary call resolution
+// fallbacks, method validation failures, enum/field fallbacks, hoisting type
+// failures, malformed switch cases, runtime nil-error global initialization,
+// and the target entry-name fallback. These are the last small defensive
+// branches not reachable through the public compilefail corpus.
+pub fn TestInternalCallFieldAndProgramEdges() {
+    prog, _, cg := newInternalTestCG()
+    originalDecls := prog.decls
+    cg.currentFile = "internal.skink"
+    cg.exprCtx = ""
+    intT := checker.builtinType("int")
+
+    // In a non-main module, an unqualified bare extern/function can still be
+    // registered without the module-qualified spelling. Resolution must fall
+    // back to the bare key rather than inventing a qualified one.
+    cg.currentModule = "helper"
+    cg.externs["bareExtern"] = true
+    extCallee := ast.Expr{kind: ast.EX_IDENT, line: 120, col: 3}
+    extCallee.ident = "bareExtern"
+    extCall := ast.Expr{kind: ast.EX_CALL, line: 120, col: 1}
+    extCall.callFunc = []ast.Expr{extCallee}
+    testing.AssertEqualString("bareExtern()", emit_c.emitCall(&cg, extCall), "bare extern fallback resolves")
+
+    cg.fns["bareFn"] = true
+    fnCallee := ast.Expr{kind: ast.EX_IDENT, line: 121, col: 3}
+    fnCallee.ident = "bareFn"
+    fnCall := ast.Expr{kind: ast.EX_CALL, line: 121, col: 1}
+    fnCall.callFunc = []ast.Expr{fnCallee}
+    testing.AssertEqualString("bareFn()", emit_c.emitCall(&cg, fnCall), "bare function fallback resolves")
+
+    // Method validation: non-struct receivers are not methods, missing
+    // methods are explicit, generic method calls are rejected, and a self
+    // parameter with an unsupported type suppresses dead output.
+    intRecv := ast.Expr{kind: ast.EX_IDENT, line: 122, col: 3}
+    intRecv.ident = "n"
+    recordExprType(&cg, 122, 3, intT)
+    intField := ast.Expr{kind: ast.EX_FIELD, line: 122, col: 2}
+    intField.fieldTarget = []ast.Expr{intRecv}
+    intField.fieldName = "Meth"
+    intMethodCall := ast.Expr{kind: ast.EX_CALL, line: 122, col: 1}
+    intMethodCall.callFunc = []ast.Expr{intField}
+    _, intIsMethod := emit_c.emitMethodCall(&cg, intMethodCall, intField)
+    testing.AssertFalse(intIsMethod, "integer receiver is not a method receiver")
+
+    cg.structs["Box"] = true
+    boxT := checker.namedType("Box")
+    boxRecv := ast.Expr{kind: ast.EX_IDENT, line: 123, col: 3}
+    boxRecv.ident = "b"
+    recordExprType(&cg, 123, 3, boxT)
+    missingField := ast.Expr{kind: ast.EX_FIELD, line: 123, col: 2}
+    missingField.fieldTarget = []ast.Expr{boxRecv}
+    missingField.fieldName = "Missing"
+    missingCall := ast.Expr{kind: ast.EX_CALL, line: 123, col: 1}
+    missingCall.callFunc = []ast.Expr{missingField}
+    _, missingIsMethod := emit_c.emitMethodCall(&cg, missingCall, missingField)
+    testing.AssertTrue(missingIsMethod, "struct receiver is recognized as a method-call shape")
+    testing.AssertTrue(errsContain(cg.errors, "method 'Box.Missing' is not implemented or does not exist"), "missing method diagnostic emitted")
+
+    boxAST := ast.Type{kind: ast.TY_NAMED}
+    boxAST.name = "Box"
+    selfParam := ast.Param{name: "self"}
+    selfParam.typ = []ast.Type{boxAST}
+    pickDecl := ast.newDecl(ast.ST_FN)
+    pickDecl.fnName = "Pick"
+    pickDecl.fnParams = []ast.Param{selfParam}
+    cg.methodDecls["Box.Pick"] = pickDecl
+    cg.fns["Box.Pick"] = true
+    genericRecv := ast.Expr{kind: ast.EX_IDENT, line: 124, col: 3}
+    genericRecv.ident = "b"
+    recordExprType(&cg, 124, 3, boxT)
+    genericField := ast.Expr{kind: ast.EX_FIELD, line: 124, col: 2}
+    genericField.fieldTarget = []ast.Expr{genericRecv}
+    genericField.fieldName = "Pick"
+    genericCall := ast.Expr{kind: ast.EX_CALL, line: 124, col: 1}
+    genericCall.callFunc = []ast.Expr{genericField}
+    genericCall.genericArgs = []ast.Type{boxAST}
+    _, genericIsMethod := emit_c.emitMethodCall(&cg, genericCall, genericField)
+    testing.AssertTrue(genericIsMethod, "generic method call is recognized before rejection")
+    testing.AssertTrue(errsContain(cg.errors, "generic method calls"), "generic method diagnostic emitted")
+
+    missingSelfType := ast.Type{kind: ast.TY_NAMED}
+    missingSelfType.name = "MissingSelf"
+    badSelfParam := ast.Param{name: "self"}
+    badSelfParam.typ = []ast.Type{missingSelfType}
+    badMethodDecl := ast.newDecl(ast.ST_FN)
+    badMethodDecl.fnName = "Bad"
+    badMethodDecl.fnParams = []ast.Param{badSelfParam}
+    cg.methodDecls["Box.Bad"] = badMethodDecl
+    cg.fns["Box.Bad"] = true
+    badRecv := ast.Expr{kind: ast.EX_IDENT, line: 125, col: 3}
+    badRecv.ident = "b"
+    recordExprType(&cg, 125, 3, boxT)
+    badField := ast.Expr{kind: ast.EX_FIELD, line: 125, col: 2}
+    badField.fieldTarget = []ast.Expr{badRecv}
+    badField.fieldName = "Bad"
+    badCall := ast.Expr{kind: ast.EX_CALL, line: 125, col: 1}
+    badCall.callFunc = []ast.Expr{badField}
+    badText, badIsMethod := emit_c.emitMethodCall(&cg, badCall, badField)
+    testing.AssertTrue(badIsMethod, "unsupported self type remains a method-call shape")
+    testing.AssertEqualString("0", badText, "unsupported self type emits dead placeholder text")
+
+    // Qualified enum spellings and unsupported field targets.
+    cg.currentModule = "main"
+    cg.enums["Mode"] = true
+    cg.variantOwner["A"] = "Mode"
+    enumTarget := ast.Expr{kind: ast.EX_IDENT, line: 126, col: 3}
+    enumTarget.ident = "Mode"
+    enumAccess := ast.Expr{kind: ast.EX_FIELD, line: 126, col: 1}
+    enumAccess.fieldTarget = []ast.Expr{enumTarget}
+    enumAccess.fieldName = "A"
+    testing.AssertEqualString("Mode_A", emit_c.emitField(&cg, enumAccess), "qualified enum variant resolves")
+
+    badFieldTarget := ast.Expr{kind: ast.EX_IDENT, line: 127, col: 3}
+    badFieldTarget.ident = "n"
+    recordExprType(&cg, 127, 3, intT)
+    badAccess := ast.Expr{kind: ast.EX_FIELD, line: 127, col: 1}
+    badAccess.fieldTarget = []ast.Expr{badFieldTarget}
+    badAccess.fieldName = "x"
+    testing.AssertEqualString("0", emit_c.emitField(&cg, badAccess), "integer field access rejected")
+    testing.AssertTrue(errsContain(cg.errors, "field access 'n.x'"), "unsupported field diagnostic emitted")
+
+    // Struct literals always request hoisting; missing and void type metadata
+    // must stop before a temporary is emitted.
+    missingHoist := ast.Expr{kind: ast.EX_STRUCT_LIT, line: 128, col: 1}
+    emit_c.hoistExpressionTemps(&cg, missingHoist)
+    testing.AssertTrue(errsContain(cg.errors, "internal error: checker has no type for expression"), "missing hoisted type diagnosed")
+    voidHoist := ast.Expr{kind: ast.EX_STRUCT_LIT, line: 129, col: 1}
+    recordExprType(&cg, 129, 1, checker.voidType())
+    emit_c.hoistExpressionTemps(&cg, voidHoist)
+    testing.AssertEqualString("", cg.tempExprs[emit_c.exprTempKey(&cg, voidHoist)], "void hoisting emits no temporary")
+
+    // Malformed switch cases: a value-switch case needs a value, and a
+    // subjectless switch case must be boolean.
+    subject := ast.Expr{kind: ast.EX_INT, line: 130, col: 8}
+    subject.intVal = 1
+    subject.strVal = "1"
+    recordExprType(&cg, 130, 8, intT)
+    emptyCase := ast.SelectCase{}
+    valueSwitch := ast.Stmt{kind: ast.ST_SWITCH, filePath: "internal.skink", line: 130, col: 1}
+    valueSwitch.cond = []ast.Expr{subject}
+    valueSwitch.selectCases = []ast.SelectCase{emptyCase}
+    emit_c.emitSwitchGeneral(&cg, valueSwitch)
+    testing.AssertTrue(errsContain(cg.errors, "switch case without a value"), "empty switch case diagnostic emitted")
+
+    subjectlessCaseExpr := ast.Expr{kind: ast.EX_INT, line: 131, col: 10}
+    subjectlessCaseExpr.intVal = 1
+    subjectlessCaseExpr.strVal = "1"
+    recordExprType(&cg, 131, 10, intT)
+    subjectlessCase := ast.SelectCase{}
+    subjectlessCase.cond = []ast.Expr{subjectlessCaseExpr}
+    subjectlessSwitch := ast.Stmt{kind: ast.ST_SWITCH, filePath: "internal.skink", line: 131, col: 1}
+    subjectlessSwitch.selectCases = []ast.SelectCase{subjectlessCase}
+    emit_c.emitSwitchGeneral(&cg, subjectlessSwitch)
+    testing.AssertTrue(errsContain(cg.errors, "subjectless switch case must have bool type"), "non-bool subjectless case diagnostic emitted")
+
+    // A nil errors.Error global initializer normalizes to the empty-message
+    // runtime representation in skink_init_globals.
+    nilValue := ast.Expr{kind: ast.EX_NIL, line: 132, col: 12}
+    errAST := ast.Type{kind: ast.TY_NAMED}
+    errAST.name = "errors.Error"
+    globalErr := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 132, col: 1}
+    globalErr.varName = "gerr"
+    globalErr.varType = []ast.Type{errAST}
+    globalErr.varValue = []ast.Expr{nilValue}
+    prog.decls = []ast.Stmt{globalErr}
+    emit_c.emitGlobalInits(&cg, prog)
+    nilErrText := "(errors_Error)" + "{" + "skink_str_lit(\"\",0)" + "}"
+    testing.AssertContains(cg.body.String(), nilErrText, "nil error global normalizes to empty message")
+
+    // An empty target entry convention means the ordinary hosted main entry;
+    // the valid fixture must still compile cleanly.
+    prog.decls = originalDecls
+    entryTarget := hostTarget()
+    entryTarget.entry = ""
+    _, entryErrs := emit_c.EmitProgram(prog, "main", entryTarget)
+    testing.AssertEqualInt(0, len(entryErrs), "empty target entry falls back to main")
+}
+
+// unoTarget builds an Uno-like target by hand: ATmega328P-class peripheral
+// counts, progmem string storage, no hosted stdlib, and crucially no threads
+// capability. It mirrors boards/arduino/uno.toml closely enough for emitter
+// diagnostic tests without depending on board-profile discovery paths.
+fn unoTarget() -> emit_c.Target {
+    t := hostTarget()
+    t.name = "uno"
+    t.progmem = true
+    t.threads = false
+    t.noStd = true
+    t.gpioCount = 20
+    t.uartCount = 1
+    return t
+}
+
+// expectEmitterFailureOn is expectEmitterFailure with an explicit target,
+// used for board-capability and peripheral diagnostic fixtures.
+fn expectEmitterFailureOn(path: string, needle: string, t: emit_c.Target) {
+    prog, ferrs := frontend.Load(path, moduleHome())
+    if len(ferrs) > 0 {
+        testing.AssertTrue(errsContain(ferrs, needle), "frontend diagnostic for "+path+" contains "+needle)
+        return
+    }
+    c, errs := emit_c.EmitProgram(prog, "main", t)
+    testing.AssertTrue(len(errs) > 0, "compilefail fixture produces diagnostics: "+path)
+    testing.AssertTrue(errsContain(errs, needle), "emitter diagnostic for "+path+" contains "+needle)
+    testing.AssertEqualString("", c, "failed fixture emits no C: "+path)
+}
+
+// TestEmitBoardCompileFailDiagnostics drives board-targeted fixtures through
+// the public pipeline: thread-dependent constructs on a threadless board must
+// produce structured capability diagnostics (not backend-incomplete errors),
+// and out-of-range literal GPIO pins must be rejected against the board's
+// peripheral count. These complement the host-target corpus because the
+// diagnostic kind depends on target metadata.
+pub fn TestEmitBoardCompileFailDiagnostics() {
+    root := babyRoot() + "/tests/compilefail/"
+    expectEmitterFailureOn(root+"uno_channel.skink", "chan requires capability `threads`", unoTarget())
+    expectEmitterFailureOn(root+"uno_spawn.skink", "spawn requires capability `threads`", unoTarget())
+    expectEmitterFailureOn(root+"uno_bad_pin.skink", "GPIO pin 20 is outside board 'uno' range 0..19", unoTarget())
+}
+
+// TestInternalRemainingDefensiveEdges covers the last small defensive
+// branches identified by coverage measurement: literal-rendering fallbacks,
+// legacy varNames[0] fallbacks, bare-name fallback ordering when module
+// qualification wins, enum conversion resolution, unhoisted/map expression
+// rejection, switch subject type-lowering failure, valid bool subjectless
+// cases (a form the canonical parser cannot produce), malformed registration
+// shapes, and the empty-module emission fallback.
+pub fn TestInternalRemainingDefensiveEdges() {
+    prog, _, cg := newInternalTestCG()
+    cg.currentFile = "internal.skink"
+    cg.exprCtx = ""
+    intT := checker.builtinType("int")
+    boolT := checker.builtinType("bool")
+
+    // Enum type resolution through a qualified current-module name, used by
+    // both namedCType and conversion-call lowering.
+    cg.currentModule = "helper"
+    cg.enums["helper.Mode"] = true
+    testing.AssertEqualString("int32_t", emit_c.namedCType(&cg, "Mode", "internal.skink", 140, 1), "module-qualified enum lowers to int32_t")
+    convExpr := ast.Expr{kind: ast.EX_CALL, line: 140, col: 2}
+    testing.AssertEqualString("int32_t", emit_c.typeConversionCType(&cg, "Mode", convExpr), "module-qualified enum conversion lowers to int32_t")
+    cg.currentModule = "main"
+
+    // Integer literal rendering: invalid text, embedded sign, and the exact
+    // width suffixes selected by checker-recorded literal types.
+    badLit := ast.Expr{kind: ast.EX_INT, line: 141, col: 1}
+    badLit.strVal = "zz"
+    testing.AssertEqualString("0", emit_c.emitIntLit(&cg, badLit), "invalid integer literal text rejected")
+    testing.AssertTrue(errsContain(cg.errors, "invalid or overflows uint64"), "invalid literal diagnostic emitted")
+
+    negLit := ast.Expr{kind: ast.EX_INT, line: 142, col: 1}
+    negLit.strVal = "-5"
+    testing.AssertEqualString("-5", emit_c.emitIntLit(&cg, negLit), "embedded-sign literal preserves its sign")
+
+    i64Lit := ast.Expr{kind: ast.EX_INT, line: 143, col: 1}
+    i64Lit.strVal = "9"
+    recordExprType(&cg, 143, 1, checker.builtinType("int64"))
+    testing.AssertEqualString("9LL", emit_c.emitIntLit(&cg, i64Lit), "int64 literal carries LL suffix")
+    u64Lit := ast.Expr{kind: ast.EX_INT, line: 144, col: 1}
+    u64Lit.strVal = "9"
+    recordExprType(&cg, 144, 1, checker.builtinType("uint64"))
+    testing.AssertEqualString("9ULL", emit_c.emitIntLit(&cg, u64Lit), "uint64 literal carries ULL suffix")
+    u32Lit := ast.Expr{kind: ast.EX_INT, line: 145, col: 1}
+    u32Lit.strVal = "9"
+    recordExprType(&cg, 145, 1, checker.builtinType("uint32"))
+    testing.AssertEqualString("9U", emit_c.emitIntLit(&cg, u32Lit), "uint32 literal carries U suffix")
+
+    // Unary-minus edge rejection: malformed magnitude or an already-negative
+    // inner literal cannot use the signed-minimum special case.
+    badInner := ast.Expr{kind: ast.EX_INT}
+    badInner.strVal = "zz"
+    _, badMinusOK := emit_c.emitUnaryMinusInt(&cg, convExpr, badInner)
+    testing.AssertFalse(badMinusOK, "malformed unary-minus magnitude rejected")
+    negInner := ast.Expr{kind: ast.EX_INT}
+    negInner.strVal = "-5"
+    _, negMinusOK := emit_c.emitUnaryMinusInt(&cg, convExpr, negInner)
+    testing.AssertFalse(negMinusOK, "already-negative unary-minus literal rejected")
+
+    // Bare-name fallbacks after module qualification: these fire when the
+    // qualified spelling is claimed by another declaration kind but the bare
+    // key is what actually holds the referenced symbol.
+    cg.currentModule = "helper"
+    cg.structs["helper.BareConst"] = true
+    cg.consts["BareConst"] = true
+    bareConstIdent := ast.Expr{kind: ast.EX_IDENT, line: 146, col: 1}
+    bareConstIdent.ident = "BareConst"
+    testing.AssertEqualString("BareConst", emit_c.emitIdentifier(&cg, bareConstIdent), "bare constant fallback resolves after qualification misses")
+
+    cg.fns["helper.bareExtern"] = true
+    cg.externs["bareExtern"] = true
+    extCallee := ast.Expr{kind: ast.EX_IDENT, line: 147, col: 3}
+    extCallee.ident = "bareExtern"
+    extCall := ast.Expr{kind: ast.EX_CALL, line: 147, col: 1}
+    extCall.callFunc = []ast.Expr{extCallee}
+    testing.AssertEqualString("bareExtern()", emit_c.emitCall(&cg, extCall), "bare extern fallback resolves after qualification misses")
+
+    cg.structs["helper.bareFn"] = true
+    cg.fns["bareFn"] = true
+    fnCallee := ast.Expr{kind: ast.EX_IDENT, line: 148, col: 3}
+    fnCallee.ident = "bareFn"
+    fnCall := ast.Expr{kind: ast.EX_CALL, line: 148, col: 1}
+    fnCall.callFunc = []ast.Expr{fnCallee}
+    testing.AssertEqualString("bareFn()", emit_c.emitCall(&cg, fnCall), "bare function fallback resolves after qualification misses")
+    cg.currentModule = "main"
+
+    // Map literals are unparseable in canonical Skink source, and error
+    // propagation is always intercepted by hoisting; both emitter fallbacks
+    // must still diagnose rather than crash if reached directly.
+    mapLit := ast.Expr{kind: ast.EX_MAP_LIT, line: 149, col: 1}
+    testing.AssertEqualString("0", emit_c.emitExpr(&cg, mapLit), "map literal expression rejected")
+    testing.AssertTrue(errsContain(cg.errors, "map literals"), "map literal diagnostic emitted")
+    rawProp := ast.Expr{kind: ast.EX_ERROR_PROP, line: 150, col: 1}
+    testing.AssertEqualString("0", emit_c.emitExpr(&cg, rawProp), "unhoisted error propagation rejected")
+    testing.AssertTrue(errsContain(cg.errors, "unhoisted error propagation"), "unhoisted error propagation diagnostic emitted")
+
+    // Legacy varNames[0] fallbacks for single-name declarations stored only
+    // in the slice form.
+    sliceVar := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 151, col: 1}
+    sliceVar.varNames = []string{"legacy"}
+    sliceVarFrag := emit_c.varFragment(&cg, sliceVar)
+    testing.AssertContains(sliceVarFrag, "legacy", "legacy slice-form variable name recovered")
+    sliceGlobal := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 152, col: 1}
+    sliceGlobal.varNames = []string{"legacyg"}
+    sliceGName, sliceGOK := emit_c.globalVarName(&cg, sliceGlobal)
+    testing.AssertTrue(sliceGOK, "legacy slice-form global name accepted")
+    testing.AssertEqualString("legacyg", sliceGName, "legacy slice-form global name recovered")
+
+    // Switch: a subject whose type fails lowering stops before any case is
+    // emitted; a valid bool subjectless case uses the case value directly.
+    arrSubj := ast.Expr{kind: ast.EX_INT, line: 153, col: 8}
+    arrSubj.intVal = 1
+    arrSubj.strVal = "1"
+    recordExprType(&cg, 153, 8, checker.arrayType(intT))
+    arrSwitch := ast.Stmt{kind: ast.ST_SWITCH, filePath: "internal.skink", line: 153, col: 1}
+    arrSwitch.cond = []ast.Expr{arrSubj}
+    emit_c.emitSwitchGeneral(&cg, arrSwitch)
+
+    boolCaseExpr := ast.Expr{kind: ast.EX_BOOL, line: 154, col: 10}
+    boolCaseExpr.boolVal = true
+    recordExprType(&cg, 154, 10, boolT)
+    boolCase := ast.SelectCase{}
+    boolCase.cond = []ast.Expr{boolCaseExpr}
+    boolSwitch := ast.Stmt{kind: ast.ST_SWITCH, filePath: "internal.skink", line: 154, col: 1}
+    boolSwitch.selectCases = []ast.SelectCase{boolCase}
+    emit_c.emitSwitchGeneral(&cg, boolSwitch)
+
+    // methodSelfTypeMatches falls through to false for non-named non-pointer
+    // type kinds.
+    arrType := ast.Type{kind: ast.TY_ARRAY}
+    testing.AssertFalse(emit_c.methodSelfTypeMatches("Box", arrType), "array type is never a self receiver")
+
+    // emitGlobalInits skips malformed globals without stopping valid ones.
+    malformedG := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 155, col: 1}
+    nilValue2 := ast.Expr{kind: ast.EX_NIL, line: 155, col: 30}
+    errAST2 := ast.Type{kind: ast.TY_NAMED}
+    errAST2.name = "errors.Error"
+    validG := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 155, col: 10}
+    validG.varName = "gerr2"
+    validG.varType = []ast.Type{errAST2}
+    validG.varValue = []ast.Expr{nilValue2}
+    prog.decls = []ast.Stmt{malformedG, validG}
+    emit_c.emitGlobalInits(&cg, prog)
+    testing.AssertContains(cg.body.String(), "_skink_g_gerr2", "valid global still initialized after malformed one")
+
+    // Registration-phase defensive shapes: malformed alias declaration,
+    // slice-form global names, and the empty-module emission fallback.
+    aliasDecl := ast.newDecl(ast.ST_TYPEALIAS)
+    aliasDecl.aliasName = "BadAlias"
+    aliasStmt := ast.Stmt{kind: ast.ST_TYPEALIAS, decl: aliasDecl, filePath: "internal.skink", line: 156, col: 1}
+    regGlobal := ast.Stmt{kind: ast.ST_VARDECL, filePath: "internal.skink", line: 157, col: 1}
+    regGlobal.varNames = []string{"regg"}
+    intAST := ast.Type{kind: ast.TY_NAMED}
+    intAST.name = "int"
+    regGlobal.varType = []ast.Type{intAST}
+    entryDecl := ast.newDecl(ast.ST_FN)
+    entryDecl.fnName = "regentry"
+    entryDecl.fnHasBody = true
+    entryStmt := ast.Stmt{kind: ast.ST_FN, decl: entryDecl, filePath: "internal.skink", line: 158, col: 1}
+    prog.decls = []ast.Stmt{aliasStmt, regGlobal, entryStmt}
+    _, regErrs := emit_c.EmitProgram(prog, "regentry", hostTarget())
+    testing.AssertTrue(errsContain(regErrs, "malformed type alias 'BadAlias'"), "malformed alias diagnostic emitted during registration")
+}
+
+// TestEmitCompileFailDiagnostics exercises unsupported-construct and invalid
+// entry-point diagnostics across the compilefail corpus. This covers error
+// propagation through the diagnostic list and verifies that failure paths
+// consistently suppress partial C output.
+pub fn TestEmitCompileFailDiagnostics() {
+    root := babyRoot() + "/tests/compilefail/"
+    expectEmitterFailure(root+"entry_bad_param.skink", "entry function 'main' must not have parameters")
+    expectEmitterFailure(root+"entry_bad_return.skink", "entry function must return int or nothing")
+    expectEmitterFailure(root+"entry_multi_return.skink", "entry function must return int or nothing")
+    expectEmitterFailure(root+"extern_multi_return.skink", "extern functions with multiple return values are not supported")
+    expectEmitterFailure(root+"defer.skink", "defer is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"host_select.skink", "select is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"indexing.skink", "indexing is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"slicing.skink", "slicing is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"array_literal.skink", "array/slice literals is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"exponentiation.skink", "exponentiation is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"errorprop_callee_single_return.skink", "? requires a function that returns multiple values with error as the last")
+    expectEmitterFailure(root+"errorprop_callee_error_not_last.skink", "? requires the callee to return an error as the last value")
+    expectEmitterFailure(root+"mixed_sign_narrow_comparison.skink", "cannot compare signed and unsigned integer operands without explicit cast")
+    expectEmitterFailure(root+"match_statement.skink", "match statements are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"function_literal_closure.skink", "function literals/closures is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"set_literal.skink", "set literals is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"set_membership.skink", "set membership is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"sizeof.skink", "sizeof is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"alignof.skink", "alignof is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"interpolated_string.skink", "interpolated strings is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"tensor_matmul.skink", "tensor matrix multiplication is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"for_in.skink", "for-in loops are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"nonnull_assert.skink", "non-null assertions is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"make_slice.skink", "make is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"async_call.skink", "async is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"await_expression.skink", "await is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"call_spread.skink", "spread expressions is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"close_chan.skink", "close(chan) is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"const_block_string.skink", "constant 'Greeting' is not a payload-free integer literal")
+    expectEmitterFailure(root+"const_string.skink", "constant 'Greeting' is not a payload-free integer literal")
+    expectEmitterFailure(root+"embed_declaration.skink", "embed declarations are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"enum_payload_variant.skink", "tagged unions are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"from_end_index.skink", "from-end indexing is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"function_typed_parameter.skink", "function values are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"function_typed_variable.skink", "function values are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"generic_enum.skink", "generic enums are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"generic_function.skink", "generic functions and monomorphized instantiations are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"generic_struct.skink", "generic structs are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"if_expression.skink", "if expressions is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"make_map.skink", "make is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"map_type_annotation.skink", "maps are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"module_multivalue.skink", "unexpected token in declaration")
+    expectEmitterFailure(root+"slice_type_annotation.skink", "slices/arrays are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"static_method_call.skink", "static method 'Make' is not yet implemented")
+    expectEmitterFailure(root+"switch_struct_subject.skink", "switch subject type 'Pair' is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"ternary_expression.skink", "if expressions is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"bodyless_function.skink", "function 'missing' has no body")
+    expectEmitterFailure(root+"bodyless_method.skink", "method 'Raw' has no body")
+    expectEmitterFailure(root+"pointer_operators.skink", "pointer operator '&' is not yet implemented")
+    expectEmitterFailure(root+"function_value_use.skink", "function values is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"channel_receive.skink", "channel receive is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"error_interface_type.skink", "unsupported or unknown type 'error'")
+    expectEmitterFailure(root+"any_type.skink", "unsupported or unknown type 'any'")
+    expectEmitterFailure(root+"generic_method.skink", "generic methods are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"host_spawn.skink", "spawn is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"match_expression.skink", "match expressions is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"range_expression.skink", "range expressions outside for-in loops is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"for_init_expression.skink", "only variable declarations and assignments are supported as for-loop initializers")
+    expectEmitterFailure(root+"generic_function.skink", "generic calls is not yet implemented in the C emitter")
+    expectEmitterFailure(root+"template_declaration.skink", "template declarations are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"ruleset_declaration.skink", "ruleset declarations are not yet implemented in the C emitter")
+    expectEmitterFailure(root+"service_declaration.skink", "service declarations are not yet implemented in the C emitter")
+}
+
+// TestEmitAppMainEntry verifies the alternate board entry convention used by
+// RTOS-style targets: app_main is a void C entry wrapper and no hosted int
+// main wrapper is emitted.
+pub fn TestEmitAppMainEntry() {
+    entry := babyRoot() + "/tests/language/scalars.skink"
+    prog := loadOrFail(entry)
+    t := hostTarget()
+    t.entry = "app_main"
+    c, errs := emit_c.EmitProgram(prog, "main", t)
+    testing.AssertEqualInt(0, len(errs), "app_main target emits without diagnostics")
+    testing.AssertContains(c, "void app_main(void)", "app_main entry wrapper is emitted")
+    testing.AssertFalse(str.Contains(c, "int main(void)"), "hosted main wrapper is omitted for app_main")
+}
+
+// TestEmitProgmemTarget verifies flash-resident string literal lowering for
+// progmem-capable MCU targets without requiring an AVR cross-compiler.
+pub fn TestEmitProgmemTarget() {
+    entry := babyRoot() + "/examples/common/hello.skink"
+    prog := loadOrFail(entry)
+    t := hostTarget()
+    t.progmem = true
+    c, errs := emit_c.EmitProgram(prog, "main", t)
+    testing.AssertEqualInt(0, len(errs), "progmem target emits without diagnostics")
+    testing.AssertContains(c, "PROGMEM", "progmem target emits flash storage literals")
+    testing.AssertContains(c, "skink_str_lit_pgm", "progmem literals use the flash-aware constructor")
+}
+
+// mcuTarget builds a target resembling an ATmega board for peripheral and
+// no-std emission tests. Runtime/toolchain fields are irrelevant because
+// EmitProgram only lowers C.
+fn mcuTarget() -> emit_c.Target {
+    t := hostTarget()
+    t.name = "unittest-mcu"
+    t.threads = false
+    t.noStd = true
+    t.progmem = true
+    t.gpioCount = 20
+    t.uartCount = 1
+    return t
+}
+
+// TestEmitMCUPeripherals verifies that valid GPIO, timer, and UART HAL use
+// is accepted when board metadata advertises the peripherals, and that the
+// no-std import whitelist still permits the MCU modules.
+pub fn TestEmitMCUPeripherals() {
+    blink := babyRoot() + "/examples/uno/blink.skink"
+    prog := loadOrFail(blink)
+    c, errs := emit_c.EmitProgram(prog, "main", mcuTarget())
+    testing.AssertEqualInt(0, len(errs), "blink fixture emits for MCU target")
+    testing.AssertContains(c, "skink_pin_mode", "GPIO mode runtime hook is emitted")
+    testing.AssertContains(c, "skink_pin_write", "GPIO write runtime hook is emitted")
+    testing.AssertContains(c, "skink_delay_ms", "timer delay runtime hook is emitted")
+
+    src := "module main\n\nimport \"mcu/uart\"\n\nfn main() -> int {\n    uart.Init(9600)\n    uart.WriteByte(65)\n    return uart.Available()\n}\n"
+    entry := writeFixture("uart_valid.skink", src)
+    prog2 := loadOrFail(entry)
+    c2, errs2 := emit_c.EmitProgram(prog2, "main", mcuTarget())
+    testing.AssertEqualInt(0, len(errs2), "UART fixture emits for UART-capable target")
+    testing.AssertContains(c2, "skink_uart_init", "UART init hook is emitted")
+    testing.AssertContains(c2, "skink_uart_write_byte", "UART write hook is emitted")
+    testing.AssertContains(c2, "skink_uart_available", "UART availability hook is emitted")
+    fs.Remove(entry)
+}
+
+// TestEmitPeripheralDiagnostics verifies that peripheral imports and literal
+// GPIO pin numbers are validated against target metadata rather than being
+// silently accepted on incapable boards.
+pub fn TestEmitPeripheralDiagnostics() {
+    badGPIO := babyRoot() + "/tests/compilefail/host_gpio.skink"
+    expectEmitterFailure(badGPIO, "import \"mcu/gpio\" is not supported on board")
+    badUART := babyRoot() + "/tests/compilefail/host_uart.skink"
+    expectEmitterFailure(badUART, "import \"mcu/uart\" is not supported on board")
+
+    badPin := babyRoot() + "/tests/compilefail/uno_bad_pin.skink"
+    prog := loadOrFail(badPin)
+    c, errs := emit_c.EmitProgram(prog, "main", mcuTarget())
+    testing.AssertTrue(errsContain(errs, "GPIO pin 20 is outside board"), "out-of-range GPIO pin diagnostic names pin and range")
+    testing.AssertEqualString("", c, "invalid GPIO pin suppresses C output")
+}
+
+// TestEmitPrintShapes exercises the runtime print lowering for the scalar
+// types that do not share the same C runtime function: signed and unsigned
+// 32/64-bit integers, booleans, and strings.
+pub fn TestEmitPrintShapes() {
+    src := "module main\n\nfn main() -> int {\n    println(int64(-2))\n    println(uint64(2))\n    println(uint32(3))\n    println(true)\n    println(\"text\")\n    return 0\n}\n"
+    entry := writeFixture("print_shapes.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertEqualInt(0, len(errs), "print shape fixture emits without diagnostics")
+    testing.AssertContains(c, "skink_print_i64", "int64 print lowering is emitted")
+    testing.AssertContains(c, "skink_print_u64", "uint64 print lowering is emitted")
+    testing.AssertContains(c, "skink_print_u32", "uint32 print lowering is emitted")
+    testing.AssertContains(c, "skink_print_bool", "bool print lowering is emitted")
+    testing.AssertContains(c, "skink_print_str", "string print lowering is emitted")
+    fs.Remove(entry)
+}
+
+// TestEmitPrintFloatDiagnostic verifies that floating-point printing fails
+// explicitly until the runtime grows a float formatter; the emitter must not
+// silently lower an unsupported print argument to zero.
+pub fn TestEmitPrintFloatDiagnostic() {
+    src := "module main\n\nfn main() -> int {\n    println(4.5)\n    return 0\n}\n"
+    entry := writeFixture("print_float_unsupported.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", hostTarget())
+    testing.AssertTrue(errsContain(errs, "print/println argument type 'float' is not supported by the runtime"), "float print diagnostic names the unsupported type")
+    testing.AssertEqualString("", c, "unsupported float print suppresses C output")
+    fs.Remove(entry)
+}

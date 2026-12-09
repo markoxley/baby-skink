@@ -1,0 +1,7 @@
+[identity]
+name = "failcc"
+extends = "host"
+arch = "host"
+
+[toolchain]
+cc = "/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/test/fakebin/failcc"

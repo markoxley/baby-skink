@@ -1,0 +1,22 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/entry_bad_param.skink
+// Purpose: Compile-fail fixture: even the canonically valid []string entry parameter is outside baby-skink's parameterless embedded entry contract, so the C emitter must report "entry function 'main' must not have parameters"; because []string itself is also outside the C emitter subset, slice-type diagnostics are expected after that entry diagnostic.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The hosted compiler permits one []string parameter for argv, but baby-skink's
+// board entry wrapper has no argv ABI and rejects every entry parameter.
+module main
+
+// main takes a parameter, violating baby-skink's parameterless embedded
+// entry contract; the compile failure is this signature.
+fn main(args: []string) {
+}

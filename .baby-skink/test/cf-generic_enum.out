@@ -1,0 +1,1 @@
+tests/compilefail/generic_enum.skink:21:1: error: generic enums are not yet implemented in the C emitter

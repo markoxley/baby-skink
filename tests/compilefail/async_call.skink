@@ -1,0 +1,28 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/async_call.skink
+// Purpose: Compile-fail fixture: async calls are canonical Skink concurrency expressions, but baby-skink has no threaded future/task lowering yet and must report "async is not yet implemented in the C emitter" rather than silently dropping the asynchronous execution semantics.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The async expression is used as a statement so no future-typed local is
+// needed; that keeps the expected diagnostic specific to async lowering.
+module main
+
+// answer is a valid canonical async target returning one integer result.
+fn answer() -> int {
+    return 42
+}
+
+// main starts answer asynchronously and discards the resulting future; the
+// compile failure occurs at the async expression itself.
+fn main() {
+    async answer()
+}

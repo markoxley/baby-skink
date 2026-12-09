@@ -1,0 +1,72 @@
+File '/home/mark/Projects/skink-lang/tools/baby-skink/tests/runtime/test_runtime_core.c'
+Lines executed:88.15% of 464
+Branches executed:100.00% of 290
+Taken at least once:52.76% of 290
+Calls executed:68.78% of 442
+Creating 'test_runtime_core.c.gcov'
+
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/include/skink_rt.h'
+Lines executed:100.00% of 4
+No branches
+No calls
+Creating 'skink_rt.h.gcov'
+
+Lines executed:88.25% of 468
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/core/skink_str.c'
+Lines executed:100.00% of 116
+Branches executed:100.00% of 56
+Taken at least once:100.00% of 56
+Calls executed:100.00% of 27
+Creating 'skink_str.c.gcov'
+
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/include/skink_rt.h'
+Lines executed:100.00% of 4
+No branches
+No calls
+Creating 'skink_rt.h.gcov'
+
+Lines executed:100.00% of 120
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/core/skink_print.c'
+Lines executed:100.00% of 41
+Branches executed:100.00% of 12
+Taken at least once:100.00% of 12
+Calls executed:100.00% of 18
+Creating 'skink_print.c.gcov'
+
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/include/skink_rt.h'
+Lines executed:100.00% of 4
+No branches
+No calls
+Creating 'skink_rt.h.gcov'
+
+Lines executed:100.00% of 45
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/core/skink_mem.c'
+Lines executed:100.00% of 43
+Branches executed:100.00% of 28
+Taken at least once:85.71% of 28
+Calls executed:100.00% of 10
+Creating 'skink_mem.c.gcov'
+
+Lines executed:100.00% of 43
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/core/skink_panic.c'
+Lines executed:100.00% of 17
+Branches executed:100.00% of 4
+Taken at least once:100.00% of 4
+Calls executed:100.00% of 9
+Creating 'skink_panic.c.gcov'
+
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/include/skink_rt.h'
+Lines executed:100.00% of 4
+No branches
+No calls
+Creating 'skink_rt.h.gcov'
+
+Lines executed:100.00% of 21
+File '/home/mark/Projects/skink-lang/tools/baby-skink/runtime/core/host.c'
+Lines executed:100.00% of 46
+Branches executed:100.00% of 6
+Taken at least once:66.67% of 6
+Calls executed:100.00% of 9
+Creating 'host.c.gcov'
+
+Lines executed:100.00% of 46

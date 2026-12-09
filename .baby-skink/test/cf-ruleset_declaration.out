@@ -1,0 +1,1 @@
+tests/compilefail/ruleset_declaration.skink:21:1: error: ruleset declarations are not yet implemented in the C emitter

@@ -1,0 +1,1 @@
+tests/compilefail/from_end_index.skink:22:15: error: from-end indexing is not yet implemented in the C emitter

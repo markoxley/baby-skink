@@ -1,0 +1,29 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/const_block_string.skink
+// Purpose: Compile-fail fixture: canonical Skink accepts grouped const blocks with string initializers, but baby-skink lowers only integer literals in const blocks and must reject the string item even when another item in the same block is a supported integer.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Mixing a string with a supported integer verifies that block iteration
+// diagnoses the unsupported item rather than rejecting or accepting the block wholesale.
+module main
+
+// Greeting and Answer form a canonical const block; the compile failure
+// occurs at the block declaration because Greeting is a string literal.
+const {
+    Greeting = "hello"
+    Answer = 42
+}
+
+// main is empty so the declaration-level const-block diagnostic remains the
+// only intended compile failure.
+fn main() {
+}

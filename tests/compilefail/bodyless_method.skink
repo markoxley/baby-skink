@@ -1,0 +1,26 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/bodyless_method.skink
+// Purpose: Compile-fail fixture: a struct method declaration without a body is not an implementation and must be rejected instead of emitted as a falling-off-the-end C function.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+struct Box {
+    fn Raw(self: Box) -> int
+}
+
+// main calls the bodyless method so the invalid lowering would be observable
+// if method validation failed to reject it.
+fn main() -> int {
+    b := Box{}
+    return b.Raw()
+}

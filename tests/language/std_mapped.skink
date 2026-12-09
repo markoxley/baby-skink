@@ -1,0 +1,40 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/std_mapped.skink
+// Purpose: Regression test for compile-time mapped stdlib/runtime calls:
+//          str.Substr, str.Len, builtin len, io.Itoa64, multi-argument
+//          print/println sequencing, and empty print forms.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/io"
+import "std/str"
+
+// main exercises mapped stdlib calls as runtime behavior, not merely emitted
+// text: substring indexing, builtin len on strings, signed 64-bit integer
+// formatting, multi-argument print sequencing, and zero-argument newline
+// printing must all agree with the canonical semantics.
+fn main() -> int {
+    word := str.Substr("abcdef", 1, 4)
+    if len(word) != 3 || word != "bcd" {
+        return 1
+    }
+    text := io.Itoa64(-9223372036854775807)
+    if str.Len(text) != 20 {
+        return 1
+    }
+    println("mapped", 7, true)
+    print("tail", 0)
+    println()
+    io.PrintLine("mapped-ok")
+    return 0
+}

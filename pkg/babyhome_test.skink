@@ -1,0 +1,140 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler emitting portable C99
+//          and linking through each board's direct vendor toolchain.
+//
+// File:    pkg/babyhome_test.skink
+// Purpose: Unit tests for baby-skink home resolution: BABY_SKINK_HOME is
+//          authoritative for both Root and ModuleHome, values are returned
+//          verbatim without normalization, explicit empty/unset environment
+//          values fall back to a non-empty executable-derived location, and
+//          ModuleHome is always the resolved root plus /home. Tests restore
+//          the original environment and use a unique fixture directory.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module babyhome_test
+
+import "std/fs"
+import "std/os"
+import "std/str"
+import "std/testing"
+import "pkg/babyhome"
+
+const babyhomeFixtureRoot = ".baby-skink/unit-fixtures/babyhome-override"
+
+// restoreBabyHome restores BABY_SKINK_HOME to the value observed before a test.
+fn restoreBabyHome(saved: string) {
+    if str.Len(saved) > 0 {
+        os.Setenv("BABY_SKINK_HOME", saved)
+    } else {
+        os.Unsetenv("BABY_SKINK_HOME")
+    }
+}
+
+// prepareBabyhomeFixture creates the uniquely named empty fixture directory.
+fn prepareBabyhomeFixture() {
+    fs.Mkdir(".baby-skink")
+    fs.Mkdir(".baby-skink/unit-fixtures")
+    fs.Remove(babyhomeFixtureRoot)
+    fs.Mkdir(babyhomeFixtureRoot)
+}
+
+// cleanupBabyhomeFixture best-effort removes the uniquely named fixture directory.
+fn cleanupBabyhomeFixture() {
+    fs.Remove(babyhomeFixtureRoot)
+}
+
+// TestRootEnvironmentOverride verifies BABY_SKINK_HOME is authoritative and
+// returned verbatim, without existence checking or path normalization.
+pub fn TestRootEnvironmentOverride() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    prepareBabyhomeFixture()
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", babyhomeFixtureRoot), "set override home")
+
+    testing.AssertEqualString(babyhomeFixtureRoot, babyhome.Root(), "environment override returned verbatim")
+
+    restoreBabyHome(saved)
+    cleanupBabyhomeFixture()
+}
+
+// TestModuleHomeEnvironmentOverride verifies ModuleHome appends exactly one
+// /home component to the authoritative environment override.
+pub fn TestModuleHomeEnvironmentOverride() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    prepareBabyhomeFixture()
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", babyhomeFixtureRoot), "set override home")
+
+    testing.AssertEqualString(babyhomeFixtureRoot + "/home", babyhome.ModuleHome(), "module home is override plus /home")
+
+    restoreBabyHome(saved)
+    cleanupBabyhomeFixture()
+}
+
+// TestEnvironmentValueNotNormalized verifies even a relative or punctuation-
+// containing override is trusted exactly as supplied; resolution deliberately
+// does not canonicalize the path.
+pub fn TestEnvironmentValueNotNormalized() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    custom := "relative-baby-home/../with punctuation"
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", custom), "set punctuation override")
+
+    testing.AssertEqualString(custom, babyhome.Root(), "override is not canonicalized")
+    testing.AssertEqualString(custom + "/home", babyhome.ModuleHome(), "module home uses verbatim override")
+
+    restoreBabyHome(saved)
+}
+
+// TestRootFallbackNonEmpty verifies the non-environment fallback produces a
+// usable non-empty root. The exact path intentionally is not asserted because
+// it depends on the test executable location.
+pub fn TestRootFallbackNonEmpty() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    testing.AssertTrue(os.Unsetenv("BABY_SKINK_HOME"), "unset home for fallback")
+
+    root := babyhome.Root()
+    testing.AssertTrue(str.Len(root) > 0, "fallback root is non-empty")
+    testing.AssertEqualString(root + "/home", babyhome.ModuleHome(), "fallback module home is root plus /home")
+
+    restoreBabyHome(saved)
+}
+
+// TestExplicitEmptyEnvironmentFallsBack verifies an explicitly empty
+// BABY_SKINK_HOME is treated the same as an unset variable rather than as a
+// valid empty installation root.
+pub fn TestExplicitEmptyEnvironmentFallsBack() {
+    saved := os.Getenv("BABY_SKINK_HOME")
+    testing.AssertTrue(os.Setenv("BABY_SKINK_HOME", ""), "set empty home")
+
+    root := babyhome.Root()
+    testing.AssertTrue(str.Len(root) > 0, "empty environment falls back to non-empty root")
+    testing.AssertEqualString(root + "/home", babyhome.ModuleHome(), "empty-environment module home is fallback root plus /home")
+
+    restoreBabyHome(saved)
+}
+
+// TestInternalPathHelpers covers dirOf's bare-name and root-directory edges
+// plus the executable/argv/current-directory root-selection policy. These
+// cases are private because the public Root path is environment- and
+// /proc-dependent.
+pub fn TestInternalPathHelpers() {
+    testing.AssertEqualString(".", babyhome.dirOf("baby-skink"), "bare executable name uses current directory")
+    testing.AssertEqualString("/", babyhome.dirOf("/baby-skink"), "root-level executable uses filesystem root")
+    testing.AssertEqualString("/opt/baby", babyhome.dirOf("/opt/baby/baby-skink"), "nested executable drops basename")
+
+    testing.AssertEqualString("/opt/baby", babyhome.rootFrom("/opt/baby/baby-skink", []string{}), "resolved executable path is authoritative")
+    testing.AssertEqualString("tools/baby-skink", babyhome.rootFrom("", []string{"tools/baby-skink/baby-skink"}), "slash-bearing argv zero is fallback")
+    testing.AssertEqualString(".", babyhome.rootFrom("", []string{"baby-skink"}), "bare argv zero falls back to current directory")
+    testing.AssertEqualString(".", babyhome.rootFrom("", []string{}), "missing argv falls back to current directory")
+}
+
+// TestProcExeSmoke verifies the Linux /proc/self/exe adapter returns a
+// non-empty executable path on the supported hosted test platform. Failure
+// of readlink cannot be induced portably and remains a defensive branch.
+pub fn TestProcExeSmoke() {
+    testing.AssertTrue(str.Len(babyhome.procExe()) > 0, "proc executable path is non-empty on hosted Linux tests")
+}

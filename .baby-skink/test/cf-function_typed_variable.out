@@ -1,0 +1,2 @@
+tests/compilefail/function_typed_variable.skink 23:5: warning: unused variable "f"
+tests/compilefail/function_typed_variable.skink:23:5: error: function values are not yet implemented in the C emitter

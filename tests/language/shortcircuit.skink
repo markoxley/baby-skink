@@ -1,0 +1,58 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/shortcircuit.skink
+// Purpose: Regression test for short-circuit control flow, side-effect ordering, and ARC cleanup of owned values produced inside conditional operands.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for short-circuit control flow, side-effect ordering, and
+// ARC cleanup of owned values produced inside conditional operands.
+module main
+
+import "std/io"
+import "std/str"
+
+extern fn skink_rc_live() -> int
+
+var order = 0
+
+// markBool records x in the global evaluation-order trace and returns v.
+fn markBool(x: int, v: bool) -> bool {
+    order = order * 10 + x
+    return v
+}
+
+// main asserts skip/evaluate ordering for || and &&, plus ARC cleanup of
+// strings produced inside skipped and evaluated operands.
+fn main() -> int {
+    order = 0
+    a := markBool(1, true) || markBool(2, true)
+    b := markBool(3, false) && markBool(4, true)
+    c := markBool(5, false) || markBool(6, true)
+    if !a || b || !c || order != 1356 {
+        io.PrintLine("bad-shortcut")
+        return 1
+    }
+
+    d := false && str.Len(str.Concat("x", "y")) == 2
+    e := true || str.Len(str.Concat("x", "y")) == 2
+    f := true && str.Len(str.Concat("x", "y")) == 2
+    g := false || str.Len(str.Concat("x", "y")) == 2
+    if d || !e || !f || !g {
+        io.PrintLine("bad-shortcut-value")
+        return 1
+    }
+    if skink_rc_live() != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("short-ok")
+    return 0
+}

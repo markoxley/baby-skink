@@ -1,0 +1,24 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/template_declaration.skink
+// Purpose: Compile-fail fixture: template declarations are canonical Skink interfaces, but interface dispatch has no MCU representation yet, so the declaration must be rejected explicitly.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+// Greeter is a canonical template interface. The emitter must reject the
+// declaration itself rather than silently dropping the interface contract.
+template Greeter {
+    fn Greet(self: Greeter) -> string
+}
+
+fn main() {
+}

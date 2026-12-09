@@ -1,0 +1,23 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/channel_receive.skink
+// Purpose: Compile-fail fixture: channel receive expressions are unimplemented even on a threads-capable host target; capability approval is not an implementation.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+// main receives from a channel. The channel construction diagnostics may
+// appear first, but the receive itself must also be named explicitly.
+fn main() -> int {
+    ch := make(chan<int>, 1)
+    x := <-ch
+    return x
+}

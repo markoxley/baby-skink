@@ -1,0 +1,43 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/tuple_struct_error.skink
+// Purpose: Regression test for structural multi-return tuples containing a struct pointer and an errors.Error value.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/io"
+import "std/errors"
+
+// Node is the pointee type used in the tuple's first element. The tracer
+// backend intentionally treats pointers as borrowed shallow references.
+struct Node {
+    value: int
+}
+
+// missingNode returns a nil struct pointer beside a concrete error. Keeping
+// the pointer nil avoids depending on address-of-struct-literal lowering,
+// while still exercising the complete tuple type shape and ownership ABI.
+fn missingNode() -> (*Node, errors.Error) {
+    return nil, errors.New("node-error")
+}
+
+// main destructures the mixed pointer/error tuple and validates both zero
+// and non-zero representations.
+fn main() -> int {
+    n, err := missingNode()
+    if err == nil || n != nil {
+        io.PrintLine("bad-node-error")
+        return 1
+    }
+    io.PrintLine("tuple-ptr-ok")
+    return 0
+}

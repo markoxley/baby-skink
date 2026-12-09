@@ -1,0 +1,134 @@
+        -:    0:Source:/home/mark/Projects/skink-lang/tools/baby-skink/runtime/core/skink_print.c
+        -:    0:Graph:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/skink_print.gcno
+        -:    0:Data:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/skink_print.gcda
+        -:    0:Runs:11
+        -:    1:/* Copyright 2026 Mark Oxley. All rights reserved.
+        -:    2: *
+        -:    3: * Project: baby-skink — MCU-targeting Skink compiler: reuses the
+        -:    4: *          canonical Skink resolver and type checker, lowers checked
+        -:    5: *          programs to portable C99, and links them with this modular
+        -:    6: *          board-specific runtime through the target's vendor toolchain.
+        -:    7: *
+        -:    8: * File:    runtime/core/skink_print.c
+        -:    9: * Purpose: Portable printing implementation for the baby-skink runtime:
+        -:   10: *          implements skink_print_str / skink_print_i32 / skink_print_nl
+        -:   11: *          on top of the single-byte platform hook skink_out_byte(). The
+        -:   12: *          host arch routes that hook to stdio; the AVR arch routes it
+        -:   13: *          to UART0. This keeps all flash-string awareness in exactly
+        -:   14: *          one place (the peek loop below) with zero duplication across
+        -:   15: *          targets.
+        -:   16: * Author:  Mark Oxley
+        -:   17: * Created: 2026
+        -:   18: *
+        -:   19: * SPDX-License-Identifier: MIT
+        -:   20: *
+        -:   21: * See the LICENSE file in the repository root for the full license text.
+        -:   22: */
+        -:   23:#include "../include/skink_rt.h"
+        -:   24:
+        -:   25:/* Print a string byte-wise through the output hook (flash-aware). */
+function skink_print_str called 44 returned 100% blocks executed 100%
+       44:   26:void skink_print_str(SkinkStr s) {
+       44:   27:    int32_t n = skink_str_len_safe(s);
+call    0 returned 100%
+      209:   28:    for (int32_t i = 0; i < n; i++) {
+branch  0 taken 79%
+branch  1 taken 21% (fallthrough)
+      165:   29:        skink_out_byte((uint8_t)skink_str_peek(s, i));
+call    0 returned 100%
+call    1 returned 100%
+        -:   30:    }
+       44:   31:}
+        -:   32:
+        -:   33:/* Print a signed 32-bit integer in decimal. */
+function skink_print_i32 called 11 returned 100% blocks executed 100%
+       11:   34:void skink_print_i32(int32_t v) {
+        -:   35:    /* itoa allocates a small RAM string; print byte-wise, no stdio. */
+       11:   36:    SkinkStr s = skink_itoa(v);
+call    0 returned 100%
+       11:   37:    skink_print_str(s);
+call    0 returned 100%
+       11:   38:    skink_rc_free((void *)s.p);
+call    0 returned 100%
+       11:   39:}
+        -:   40:
+        -:   41:/* Print the decimal digits of an unsigned 64-bit magnitude with no
+        -:   42: * allocation and no leading zeros. */
+function skink_print_u64_digits called 55 returned 100% blocks executed 100%
+       55:   43:static void skink_print_u64_digits(uint64_t v) {
+        -:   44:    char tmp[20];
+       55:   45:    int pos = (int)sizeof(tmp);
+       55:   46:    if (v == 0u) {
+branch  0 taken 20% (fallthrough)
+branch  1 taken 80%
+       11:   47:        skink_out_byte((uint8_t)'0');
+call    0 returned 100%
+       11:   48:        return;
+        -:   49:    }
+      748:   50:    while (v != 0u) {
+branch  0 taken 94%
+branch  1 taken 6% (fallthrough)
+      704:   51:        tmp[--pos] = (char)('0' + (int)(v % 10u));
+      704:   52:        v /= 10u;
+        -:   53:    }
+      748:   54:    while (pos < (int)sizeof(tmp)) {
+branch  0 taken 94%
+branch  1 taken 6% (fallthrough)
+      704:   55:        skink_out_byte((uint8_t)tmp[pos++]);
+call    0 returned 100%
+        -:   56:    }
+        -:   57:}
+        -:   58:
+        -:   59:/* Print a signed 64-bit integer in decimal. */
+function skink_print_i64 called 22 returned 100% blocks executed 100%
+       22:   60:void skink_print_i64(int64_t v) {
+       22:   61:    if (v < 0) {
+branch  0 taken 50% (fallthrough)
+branch  1 taken 50%
+       11:   62:        uint64_t mag = (uint64_t)(-(v + 1)) + 1u;
+       11:   63:        skink_out_byte((uint8_t)'-');
+call    0 returned 100%
+       11:   64:        skink_print_u64_digits(mag);
+call    0 returned 100%
+        -:   65:    } else {
+       11:   66:        skink_print_u64_digits((uint64_t)v);
+call    0 returned 100%
+        -:   67:    }
+       22:   68:}
+        -:   69:
+        -:   70:/* Print an unsigned 32-bit integer in decimal. */
+function skink_print_u32 called 11 returned 100% blocks executed 100%
+       11:   71:void skink_print_u32(uint32_t v) {
+       11:   72:    skink_print_u64_digits((uint64_t)v);
+call    0 returned 100%
+       11:   73:}
+        -:   74:
+        -:   75:/* Print an unsigned 64-bit integer in decimal. */
+function skink_print_u64 called 22 returned 100% blocks executed 100%
+       22:   76:void skink_print_u64(uint64_t v) {
+       22:   77:    skink_print_u64_digits(v);
+call    0 returned 100%
+       22:   78:}
+        -:   79:
+        -:   80:/* Print a boolean as "true" or "false". */
+function skink_print_bool called 22 returned 100% blocks executed 100%
+       22:   81:void skink_print_bool(int32_t v) {
+       22:   82:    if (v != 0) {
+branch  0 taken 50% (fallthrough)
+branch  1 taken 50%
+       11:   83:        skink_print_str(skink_str_lit("true", 4));
+call    0 returned 100%
+call    1 returned 100%
+        -:   84:    } else {
+       11:   85:        skink_print_str(skink_str_lit("false", 5));
+call    0 returned 100%
+call    1 returned 100%
+        -:   86:    }
+       22:   87:}
+        -:   88:
+        -:   89:/* Print a single newline byte. */
+function skink_print_nl called 99 returned 100% blocks executed 100%
+       99:   90:void skink_print_nl(void) {
+       99:   91:    skink_out_byte((uint8_t)'\n');
+call    0 returned 100%
+       99:   92:}

@@ -1,0 +1,3888 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — A strict tracer-bullet C99 compiler backend for a
+//          deliberately small, explicitly documented subset of Skink,
+//          targeting microcontrollers and other freestanding C targets.
+//
+// File:    tools/baby-skink/pkg/emit_c.skink
+// Purpose: C99 emitter.  Consumes the checked program produced by
+//          pkg/frontend and lowers the supported Skink subset to C99.
+//          This is an initial backend, not a permissive transpiler: every
+//          unsupported expression, statement, declaration, or type records
+//          a source-positioned diagnostic and causes EmitProgram to return
+//          no C output.  In particular, the emitter must never guess a type
+//          or silently lower an unrecognized AST node to zero.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module emit_c
+
+import "std/ast"
+import "std/checker"
+import "std/str"
+import "std/strconv"
+import "pkg/diagnostics"
+import "pkg/frontend"
+
+// Target describes the C target independently of the board-profile parser.
+// Only name, entry, progmem, threads, and noStd affect emission today; the
+// toolchain fields are carried here so build orchestration can use one value
+// for both emission and compilation without depending on pkg/board.
+pub struct Target {
+    name:     string
+    cc:       string
+    cflags:   []string
+    ldflags:  []string
+    runtime:  []string
+    progmem:  bool
+    threads:  bool
+    noStd:    bool
+    entry:    string
+    gpioCount: int
+    uartCount: int
+}
+
+// ownedVar is one local variable or hoisted temporary that owns a reference
+// counted value and therefore needs a release at scope exit.
+struct ownedVar {
+    name:  string
+    ctype: string
+}
+
+// scopeNames is one lexical scope of local variable names.  It exists so a
+// local variable correctly shadows a same-named const, enum variant, or
+// module-level function when identifiers are rewritten to their qualified C
+// spellings. It also records owned locals in declaration order for ARC
+// cleanup; releases are emitted in reverse order.
+struct scopeNames {
+    names: map[string]bool
+    types: map[string]string
+    owned: []ownedVar
+}
+
+// makeScope returns a freshly initialized lexical scope with empty name,
+// type, and ownership tables.
+fn makeScope() -> scopeNames {
+    s := scopeNames{}
+    s.names = make(map[string]bool)
+    s.types = make(map[string]string)
+    s.owned = []ownedVar{}
+    return s
+}
+
+// CG is the emitter state.  Output is split into a prelude (type definitions,
+// constants, and prototypes), flash/string literal storage, and function
+// bodies so definitions can be ordered correctly even though module order in
+// the resolved AST is not guaranteed.
+struct CG {
+    prelude:       str.Builder
+    lits:          str.Builder
+    body:          str.Builder
+    ind:           int
+    errors:        []string
+    checker:       *checker.Checker
+    target:        Target
+    entryName:     string
+    entryRetC:     string
+    entryFound:    bool
+    currentFile:   string
+    currentModule: string
+    exprCtx:       string
+    curRetC:       string
+    curRetElems:   []string
+    tmp:           int
+
+    fns:           map[string]bool
+    externs:       map[string]bool
+    structs:       map[string]bool
+    structDecls:   map[string]ast.Stmt
+    structState:   map[string]int
+    methodDecls:   map[string]ast.Decl
+    methodParents: map[string]ast.Stmt
+    methodKeys:    []string
+    tupleNames:    map[string]string
+    tupleKeys:     []string
+    enums:         map[string]bool
+    variants:      map[string]bool
+    variantOwner:  map[string]string
+    consts:        map[string]bool
+    globals:       map[string]bool
+    aliases:       map[string]ast.Type
+    importAliases: map[string]string
+
+    scopes:        []scopeNames
+    scopeDepth:    int
+    tempExprs:     map[string]string
+    loopBreakDepth: []int
+    loopContDepth:  []int
+    loopContLabel:  []string
+    switchDepth:    []int
+}
+
+// newCG constructs the emitter state with pre-sized output builders, all
+// symbol tables initialized, and the scope stack empty (depth -1 means no
+// function scope is active yet). An empty entry name defaults to "main".
+fn newCG(c: *checker.Checker, target: Target, entry: string) -> CG {
+    cg := CG{}
+    cg.prelude = str.NewBuilder(32768)
+    cg.lits = str.NewBuilder(8192)
+    cg.body = str.NewBuilder(65536)
+    cg.errors = []string{}
+    cg.checker = c
+    cg.target = target
+    cg.entryName = entry
+    if str.Len(cg.entryName) == 0 {
+        cg.entryName = "main"
+    }
+    cg.entryRetC = "void"
+    cg.currentFile = ""
+    cg.currentModule = "main"
+    cg.exprCtx = ""
+    cg.curRetC = "void"
+    cg.curRetElems = []string{}
+    cg.tmp = 0
+    cg.fns = make(map[string]bool)
+    cg.externs = make(map[string]bool)
+    cg.structs = make(map[string]bool)
+    cg.structDecls = make(map[string]ast.Stmt)
+    cg.structState = make(map[string]int)
+    cg.methodDecls = make(map[string]ast.Decl)
+    cg.methodParents = make(map[string]ast.Stmt)
+    cg.methodKeys = []string{}
+    cg.tupleNames = make(map[string]string)
+    cg.tupleKeys = []string{}
+    cg.enums = make(map[string]bool)
+    cg.variants = make(map[string]bool)
+    cg.variantOwner = make(map[string]string)
+    cg.consts = make(map[string]bool)
+    cg.globals = make(map[string]bool)
+    cg.aliases = make(map[string]ast.Type)
+    cg.importAliases = make(map[string]string)
+    cg.scopes = []scopeNames{}
+    cg.scopeDepth = -1
+    cg.tempExprs = make(map[string]string)
+    cg.loopBreakDepth = []int{}
+    cg.loopContDepth = []int{}
+    cg.loopContLabel = []string{}
+    cg.switchDepth = []int{}
+    return cg
+}
+
+// === small string/name helpers ===
+
+// sanitize converts a qualified Skink name into a valid C identifier by
+// replacing dots and hyphens with underscores.
+fn sanitize(name: string) -> string {
+    out := str.Replace(name, ".", "_")
+    out = str.Replace(out, "-", "_")
+    return out
+}
+
+// unqual strips all module qualification, returning the part of a dotted
+// name after the final dot (or the whole name if there is none).
+fn unqual(name: string) -> string {
+    i := str.LastIndexOf(name, ".")
+    if i < 0 {
+        return name
+    }
+    return str.Substr(name, i + 1, str.Len(name) - i - 1)
+}
+
+// hasDot reports whether name carries any module qualification.
+fn hasDot(name: string) -> bool {
+    return str.Contains(name, ".")
+}
+
+// lastPathSegment returns the final component of an import path, used to
+// derive default module names.
+fn lastPathSegment(path: string) -> string {
+    i := str.LastIndexOf(path, "/")
+    if i < 0 {
+        return path
+    }
+    return str.Substr(path, i + 1, str.Len(path) - i - 1)
+}
+
+// isLocalPath reports whether a source file belongs to the user program
+// rather than a hosted stdlib (/std/) or dependency (/mod/) implementation.
+// Only local declarations are emitted; stdlib operations map to the runtime ABI.
+fn isLocalPath(path: string) -> bool {
+    return !str.Contains(path, "/std/") && !str.Contains(path, "/mod/")
+}
+
+// flattenExprName reduces an identifier or dotted field chain (e.g. io.Print)
+// to its dotted name form. Returns "" for any other expression shape, which
+// callers use to reject indirect or computed callees.
+fn flattenExprName(e: ast.Expr) -> string {
+    if e.kind == ast.EX_IDENT {
+        return e.ident
+    }
+    if e.kind == ast.EX_FIELD && len(e.fieldTarget) == 1 {
+        base := flattenExprName(e.fieldTarget[0])
+        if str.Len(base) == 0 {
+            return ""
+        }
+        return base + "." + e.fieldName
+    }
+    return ""
+}
+
+// escapeC renders raw string bytes as a C string-literal body. Backslash,
+// quote, newline, carriage return, tab, and '?' are escaped conventionally;
+// control and non-ASCII bytes use octal escapes so the exact byte sequence
+// survives in the length-carrying SkinkStr representation.
+fn escapeC(s: string) -> string {
+    out := ""
+    for i := 0; i < str.Len(s); i = i + 1 {
+        c := s[i]
+        if c == 92 {
+            out = out + "\\\\"
+        } else if c == 34 {
+            out = out + "\\\""
+        } else if c == 10 {
+            out = out + "\\n"
+        } else if c == 13 {
+            out = out + "\\r"
+        } else if c == 9 {
+            out = out + "\\t"
+        } else if c == 63 {
+            out = out + "\\?"
+        } else if c < 32 || c >= 127 {
+            // C source cannot safely carry raw NUL/control/non-ASCII bytes in
+            // a string literal.  Octal escapes preserve the exact bytes in the
+            // length-carrying SkinkStr representation.
+            out = out + "\\" + strconv.Itoa((c / 64) % 8) + strconv.Itoa((c / 8) % 8) + strconv.Itoa(c % 8)
+        } else {
+            out = out + str.Substr(s, i, 1)
+        }
+    }
+    return out
+}
+
+// === diagnostics ===
+
+// posError records one source-positioned diagnostic. An empty file falls
+// back to the current emission context; a zero line omits the line:col
+// prefix. Errors never stop emission immediately, but their presence
+// suppresses all C output at the end.
+fn posError(cg: *CG, file: string, line: int, col: int, msg: string) {
+    f := file
+    if str.Len(f) == 0 {
+        f = cg.currentFile
+    }
+    if str.Len(f) == 0 {
+        f = "<unknown>"
+    }
+    if line > 0 {
+        cg.errors = append(cg.errors, f + ":" + strconv.Itoa(line) + ":" + strconv.Itoa(col) + ": error: " + msg)
+    } else {
+        cg.errors = append(cg.errors, f + ": error: " + msg)
+    }
+}
+
+// stmtError records a diagnostic positioned at a statement's own location.
+fn stmtError(cg: *CG, s: ast.Stmt, msg: string) {
+    posError(cg, s.filePath, s.line, s.col, msg)
+}
+
+// exprError records a diagnostic positioned at an expression's location in
+// the current file context.
+fn exprError(cg: *CG, e: ast.Expr, msg: string) {
+    posError(cg, cg.currentFile, e.line, e.col, msg)
+}
+
+// unsupportedExpr records a not-implemented diagnostic for an expression
+// and returns the placeholder C text "0". Callers must treat this text as
+// dead output: any recorded error discards the whole translation unit.
+fn unsupportedExpr(cg: *CG, e: ast.Expr, what: string) -> string {
+    exprError(cg, e, what + " is not yet implemented in the C emitter")
+    return "0"
+}
+
+// capabilityErrorAt records a diagnostic for a feature the target board
+// cannot support (e.g. threads on a threadless target), using the
+// structured capability diagnostic format from pkg/diagnostics.
+fn capabilityErrorAt(cg: *CG, file: string, line: int, col: int, feature: string) {
+    f := file
+    if str.Len(f) == 0 {
+        f = cg.currentFile
+    }
+    if str.Len(f) == 0 {
+        f = "<unknown>"
+    }
+    cg.errors = append(cg.errors, diagnostics.RequireCap(f, line, col, feature, "threads", cg.target.name))
+}
+
+// capabilityErrorExpr rejects a threads-dependent expression. When the
+// target lacks thread support the diagnostic is a board-capability error;
+// otherwise the feature exists but is simply unimplemented in this backend.
+fn capabilityErrorExpr(cg: *CG, e: ast.Expr, feature: string) -> string {
+    if !cg.target.threads {
+        capabilityErrorAt(cg, cg.currentFile, e.line, e.col, feature)
+    } else {
+        exprError(cg, e, feature + " is not yet implemented in the C emitter")
+    }
+    return "0"
+}
+
+// capabilityErrorStmt is the statement-level counterpart of
+// capabilityErrorExpr for threads-dependent statements such as spawn/select.
+fn capabilityErrorStmt(cg: *CG, s: ast.Stmt, feature: string) {
+    if !cg.target.threads {
+        capabilityErrorAt(cg, s.filePath, s.line, s.col, feature)
+    } else {
+        stmtError(cg, s, feature + " is not yet implemented in the C emitter")
+    }
+}
+
+// === output helpers ===
+
+// wp appends text to the prelude (type definitions, constants, prototypes).
+fn wp(cg: *CG, s: string) {
+    cg.prelude.Write(s)
+}
+
+// wb appends text to the function-body output section.
+fn wb(cg: *CG, s: string) {
+    cg.body.Write(s)
+}
+
+// indent writes the current nesting depth of four-space indents into the
+// body section. Used only by line.
+fn indent(cg: *CG) {
+    for i := 0; i < cg.ind; i = i + 1 {
+        cg.body.Write("    ")
+    }
+}
+
+// line writes one indented statement line into the body section,
+// terminated with a newline.
+fn line(cg: *CG, s: string) {
+    indent(cg)
+    cg.body.Write(s)
+    cg.body.Write("\n")
+}
+
+// === lexical scopes used for identifier rewriting ===
+
+// pushScope enters a new lexical scope, reusing slot storage in the scopes
+// stack so repeated block entry does not grow the slice unboundedly.
+fn pushScope(cg: *CG) {
+    cg.scopeDepth = cg.scopeDepth + 1
+    if len(cg.scopes) <= cg.scopeDepth {
+        cg.scopes = append(cg.scopes, makeScope())
+    } else {
+        cg.scopes[cg.scopeDepth] = makeScope()
+    }
+}
+
+// popScope leaves the current lexical scope. Owned-variable cleanup is
+// not emitted here; callers use endScope or emitReleasesAboveDepth for that.
+fn popScope(cg: *CG) {
+    if cg.scopeDepth >= 0 {
+        cg.scopeDepth = cg.scopeDepth - 1
+    }
+}
+
+// bindLocal records a local variable name in the current scope so later
+// identifier resolution knows it shadows any same-named const, enum
+// variant, or module-level symbol.
+fn bindLocal(cg: *CG, name: string) {
+    if cg.scopeDepth < 0 || str.Len(name) == 0 {
+        return
+    }
+    cg.scopes[cg.scopeDepth].names[name] = true
+}
+
+// bindLocalType records a local's lowered C type alongside its name. The
+// checker keys expression types by source position; tuple assignment targets
+// can share positions in the parsed AST, so assignment lowering uses this
+// lexical type table as the authoritative type source for plain identifiers.
+fn bindLocalType(cg: *CG, name: string, ctype: string) {
+    bindLocal(cg, name)
+    if cg.scopeDepth >= 0 {
+        cg.scopes[cg.scopeDepth].types[name] = ctype
+    }
+}
+
+// lookupLocalCType returns the lowered C type of a visible local, or "" if
+// the name is not a local in any active scope.
+fn lookupLocalCType(cg: *CG, name: string) -> string {
+    for i := cg.scopeDepth; i >= 0; i = i - 1 {
+        if cg.scopes[i].names[name] {
+            return cg.scopes[i].types[name]
+        }
+    }
+    return ""
+}
+
+// isLocalName reports whether name is bound as a local variable in any
+// active scope, innermost first.
+fn isLocalName(cg: *CG, name: string) -> bool {
+    for i := cg.scopeDepth; i >= 0; i = i - 1 {
+        if cg.scopes[i].names[name] {
+            return true
+        }
+    }
+    return false
+}
+
+// ctypeOwnsMemory reports whether a lowered C type participates in the
+// tracer runtime's ownership ABI. Structs containing strings are added by
+// the struct ownership pass; scalar values never own memory.
+fn ctypeOwnsMemory(ct: string) -> bool {
+    if str.Equal(ct, "SkinkStr") || str.Equal(ct, "errors_Error") {
+        return true
+    }
+    // Pointers to owned aggregates are borrowed references, not owning copies.
+    // Only by-value structs participate in deep copy/retain/release.
+    return str.StartsWith(ct, "struct ") && !str.EndsWith(ct, "*")
+}
+
+// registerOwned marks a local/temporary as needing scope-exit cleanup. It is
+// valid to register zero-valued or borrowed strings: their runtime ownership
+// tag makes the eventual release a no-op.
+fn registerOwned(cg: *CG, name: string, ctype: string) {
+    if cg.scopeDepth < 0 || !ctypeOwnsMemory(ctype) {
+        return
+    }
+    v := ownedVar{name: name, ctype: ctype}
+    cg.scopes[cg.scopeDepth].owned = append(cg.scopes[cg.scopeDepth].owned, v)
+}
+
+// ownedTypeBase is the suffix used in generated retain/copy/assign/release
+// helpers for an owned aggregate type. Struct C names already use sanitized
+// Skink type names, so the suffix is collision-resistant in the same way.
+fn ownedTypeBase(ct: string) -> string {
+    if str.Equal(ct, "errors_Error") {
+        return "errors_Error"
+    }
+    if str.StartsWith(ct, "struct ") {
+        return str.Substr(ct, 7, str.Len(ct))
+    }
+    return sanitize(ct)
+}
+
+// retainExprForType wraps a value-producing C text in the appropriate
+// retain/copy operation for its type: reference-counting for strings, deep
+// copy for owned aggregates. Scalars and pointers pass through unchanged
+// because they do not own memory.
+fn retainExprForType(ct: string, value: string) -> string {
+    if str.Equal(ct, "SkinkStr") {
+        return "skink_str_retain(" + value + ")"
+    }
+    if ctypeOwnsMemory(ct) && !str.Equal(ct, "SkinkStr") {
+        return "_skink_copy_" + ownedTypeBase(ct) + "(" + value + ")"
+    }
+    return value
+}
+
+// emitReleaseOne emits the scope-exit release statement for one owned
+// variable, dispatching on its type's ownership helper.
+fn emitReleaseOne(cg: *CG, v: ownedVar) {
+    if str.Equal(v.ctype, "SkinkStr") {
+        line(cg, "skink_str_release(" + v.name + ");")
+        return
+    }
+    if ctypeOwnsMemory(v.ctype) {
+        line(cg, "_skink_release_" + ownedTypeBase(v.ctype) + "(&" + v.name + ");")
+    }
+}
+
+// emitScopeReleases emits cleanup for the current lexical scope in reverse
+// declaration order. It does not pop the scope; callers use endScope when
+// leaving a normal C block.
+fn emitScopeReleases(cg: *CG) {
+    if cg.scopeDepth < 0 {
+        return
+    }
+    owned := cg.scopes[cg.scopeDepth].owned
+    for i := len(owned) - 1; i >= 0; i = i - 1 {
+        emitReleaseOne(cg, owned[i])
+    }
+}
+
+// emitReleasesAboveDepth emits cleanup for every live scope deeper than
+// keepDepth without modifying the scope stack. Control-flow transfers use
+// this because a bare break/continue/return would otherwise bypass the
+// cleanup emitted at lexical block endings.
+fn emitReleasesAboveDepth(cg: *CG, keepDepth: int) {
+    for d := cg.scopeDepth; d > keepDepth; d = d - 1 {
+        owned := cg.scopes[d].owned
+        for i := len(owned) - 1; i >= 0; i = i - 1 {
+            emitReleaseOne(cg, owned[i])
+        }
+    }
+}
+
+// endScope emits cleanup for the current scope's owned variables and then
+// leaves the scope. This is the normal exit path for a C block.
+fn endScope(cg: *CG) {
+    emitScopeReleases(cg)
+    popScope(cg)
+}
+
+// pushLoop records the ownership boundary and continuation label for one
+// loop. breakKeep is the scope depth that survives a break; contKeep is the
+// depth that survives a continue (normally the loop-init scope).
+fn pushLoop(cg: *CG, breakKeep: int, contKeep: int) -> string {
+    cg.tmp = cg.tmp + 1
+    label := "_skink_cont_" + strconv.Itoa(cg.tmp)
+    cg.loopBreakDepth = append(cg.loopBreakDepth, breakKeep)
+    cg.loopContDepth = append(cg.loopContDepth, contKeep)
+    cg.loopContLabel = append(cg.loopContLabel, label)
+    return label
+}
+
+// popLoop discards the innermost loop's ownership/label bookkeeping.
+fn popLoop(cg: *CG) {
+    cg.loopBreakDepth = cg.loopBreakDepth[:len(cg.loopBreakDepth) - 1]
+    cg.loopContDepth = cg.loopContDepth[:len(cg.loopContDepth) - 1]
+    cg.loopContLabel = cg.loopContLabel[:len(cg.loopContLabel) - 1]
+}
+
+// emitContinueLabel emits the target used for Skink continue. The impossible
+// if(0) reference is intentional: it keeps the label syntactically used when a
+// loop has no continue statement, avoiding unused-label warnings in strictly
+// warning-enabled C builds while optimizing away to nothing.
+fn emitContinueLabel(cg: *CG, label: string) {
+    line(cg, "if (0) goto " + label + ";")
+    line(cg, label + ":;")
+}
+
+// emitLoopCondition evaluates a loop condition once per iteration in its own
+// logical scope. Owned temporaries are therefore created and released on every
+// iteration; only the scalar boolean result crosses the cleanup boundary.
+fn emitLoopCondition(cg: *CG, cond: ast.Expr, breakWhenTrue: bool) {
+    pushScope(cg)
+    value := emitStmtExpr(cg, cond)
+    cg.tmp = cg.tmp + 1
+    condTmp := "_skink_cond_" + strconv.Itoa(cg.tmp)
+    line(cg, "int " + condTmp + " = (" + value + ");")
+    endScope(cg)
+    if breakWhenTrue {
+        line(cg, "if (" + condTmp + ") break;")
+    } else {
+        line(cg, "if (!(" + condTmp + ")) break;")
+    }
+}
+
+// === checker type lookup and type lowering ===
+
+// lookupExprType queries the checker's position-keyed type table for one
+// expression in the current file/function context.
+fn lookupExprType(cg: *CG, e: ast.Expr) -> checker.TType {
+    return checker.exprTypeLookup(cg.checker, cg.currentFile, cg.exprCtx, e.line, e.col)
+}
+
+// exprType is lookupExprType with a hard invariant: the checker must have
+// a type for every expression reaching emission. A missing type indicates a
+// compiler bug, so it is reported as an internal error.
+fn exprType(cg: *CG, e: ast.Expr) -> checker.TType {
+    t := lookupExprType(cg, e)
+    if t.kind == 0 || t.kind == checker.TK_UNKNOWN {
+        exprError(cg, e, "internal error: checker has no type for expression")
+    }
+    return t
+}
+
+// callResultType returns a call expression's result type. The checker
+// normally records the type on the call itself, but `call()?` deliberately
+// checks only the callee expression and derives the propagated result without
+// recording a type on the nested call node. Reconstruct that case from the
+// callee's function type so error propagation can still lower the aggregate.
+fn callResultType(cg: *CG, e: ast.Expr) -> checker.TType {
+    t := lookupExprType(cg, e)
+    if t.kind != 0 && t.kind != checker.TK_UNKNOWN {
+        return t
+    }
+    if e.kind != ast.EX_CALL || len(e.callFunc) != 1 {
+        return exprType(cg, e)
+    }
+    ft := lookupExprType(cg, e.callFunc[0])
+    if ft.kind != checker.TK_FUNCTION {
+        return exprType(cg, e)
+    }
+    if len(ft.retTypes) == 1 {
+        return ft.retTypes[0]
+    }
+    if len(ft.retTypes) > 1 {
+        return checker.tupleType(ft.retTypes)
+    }
+    return exprType(cg, e)
+}
+
+// typeName renders a checker type in Skink source spelling for use in
+// diagnostic messages.
+fn typeName(t: checker.TType) -> string {
+    if t.kind == checker.TK_BUILTIN || t.kind == checker.TK_NAMED {
+        return t.name
+    }
+    if t.kind == checker.TK_POINTER && len(t.elem) == 1 {
+        return "*" + typeName(t.elem[0])
+    }
+    if t.kind == checker.TK_ARRAY && len(t.elem) == 1 {
+        return "[]" + typeName(t.elem[0])
+    }
+    if t.kind == checker.TK_SET && len(t.elem) == 1 {
+        return "set<" + typeName(t.elem[0]) + ">"
+    }
+    if t.kind == checker.TK_CHAN && len(t.elem) == 1 {
+        return "chan<" + typeName(t.elem[0]) + ">"
+    }
+    if t.kind == checker.TK_MAP && len(t.elem) == 1 && len(t.keyType) == 1 {
+        return "map[" + typeName(t.keyType[0]) + "]" + typeName(t.elem[0])
+    }
+    if t.kind == checker.TK_TUPLE {
+        return "tuple"
+    }
+    if t.kind == checker.TK_FUNCTION {
+        return "function"
+    }
+    return "type-kind-" + strconv.Itoa(t.kind)
+}
+
+// isIntName reports whether name is any Skink integer builtin, signed or
+// unsigned.
+fn isIntName(name: string) -> bool {
+    return str.Equal(name, "int") || str.Equal(name, "int8") || str.Equal(name, "int16") ||
+        str.Equal(name, "int32") || str.Equal(name, "int64") || str.Equal(name, "uint") ||
+        str.Equal(name, "uint8") || str.Equal(name, "uint16") || str.Equal(name, "uint32") ||
+        str.Equal(name, "uint64") || str.Equal(name, "byte")
+}
+
+// isUnsignedIntName reports whether name is an unsigned integer builtin.
+// Signedness matters because C integer promotion rules differ.
+fn isUnsignedIntName(name: string) -> bool {
+    return str.Equal(name, "uint") || str.Equal(name, "uint8") || str.Equal(name, "uint16") ||
+        str.Equal(name, "uint32") || str.Equal(name, "uint64") || str.Equal(name, "byte")
+}
+
+// isFloatName reports whether name is a floating-point builtin.
+fn isFloatName(name: string) -> bool {
+    return str.Equal(name, "float") || str.Equal(name, "float32") || str.Equal(name, "float64")
+}
+
+// isNarrowIntName reports whether name is an integer type narrower than
+// 32 bits. Such types need explicit widening in emitted arithmetic because
+// C promotes them to int while Skink keeps the narrow result type.
+fn isNarrowIntName(name: string) -> bool {
+    return str.Equal(name, "int8") || str.Equal(name, "int16") || str.Equal(name, "uint8") ||
+        str.Equal(name, "uint16") || str.Equal(name, "byte")
+}
+
+// typeIsString reports whether t is the builtin string type.
+fn typeIsString(t: checker.TType) -> bool {
+    return t.kind == checker.TK_BUILTIN && str.Equal(t.name, "string")
+}
+
+// typeIsBool reports whether t is the builtin bool type.
+fn typeIsBool(t: checker.TType) -> bool {
+    return t.kind == checker.TK_BUILTIN && str.Equal(t.name, "bool")
+}
+
+// typeIsNumeric reports whether t is any integer or floating-point builtin.
+fn typeIsNumeric(t: checker.TType) -> bool {
+    if t.kind == checker.TK_BUILTIN {
+        return isIntName(t.name) || isFloatName(t.name)
+    }
+    return false
+}
+
+// typeIsInteger reports whether t is any integer builtin.
+fn typeIsInteger(t: checker.TType) -> bool {
+    return t.kind == checker.TK_BUILTIN && isIntName(t.name)
+}
+
+// typeIsError reports whether t is errors.Error, the runtime-mapped
+// standard error type.
+fn typeIsError(t: checker.TType) -> bool {
+    return t.kind == checker.TK_NAMED && str.Equal(t.name, "errors.Error")
+}
+
+// typeIsScalar reports whether values of type t may be compared with C
+// equality operators: numbers, bools, pointers, nil, and payload-free enums
+// (which lower to int32_t). Structs and strings must not lower to bare C
+// equality.
+fn typeIsScalar(cg: *CG, t: checker.TType) -> bool {
+    if typeIsNumeric(t) || typeIsBool(t) {
+        return true
+    }
+    if t.kind == checker.TK_POINTER || t.kind == checker.TK_NIL {
+        return true
+    }
+    if t.kind == checker.TK_NAMED && len(t.name) > 0 {
+        // Payload-free enums lower to int32_t.  Other named types (notably
+        // structs) must not fall through to a C equality comparison.
+        return cg.enums[resolveTypeName(cg, t.name)]
+    }
+    return false
+}
+
+// builtinCType maps a Skink builtin type name to its C spelling. Returns
+// "" for names that are not builtins, letting callers fall through to
+// named-type resolution.
+fn builtinCType(name: string) -> string {
+    if str.Equal(name, "int") || str.Equal(name, "int32") { return "int32_t" }
+    if str.Equal(name, "int64") { return "int64_t" }
+    if str.Equal(name, "int16") { return "int16_t" }
+    if str.Equal(name, "int8") { return "int8_t" }
+    if str.Equal(name, "byte") || str.Equal(name, "uint8") { return "uint8_t" }
+    if str.Equal(name, "uint16") { return "uint16_t" }
+    if str.Equal(name, "uint") || str.Equal(name, "uint32") { return "uint32_t" }
+    if str.Equal(name, "uint64") { return "uint64_t" }
+    if str.Equal(name, "float") || str.Equal(name, "float64") { return "double" }
+    if str.Equal(name, "float32") { return "float" }
+    if str.Equal(name, "bool") { return "int" }
+    if str.Equal(name, "string") { return "SkinkStr" }
+    if str.Equal(name, "void") { return "void" }
+    return ""
+}
+
+// resolveTypeName qualifies an unqualified type name with the current
+// module when the qualified spelling names a known struct or enum, matching
+// the checker's module-scoped type resolution.
+fn resolveTypeName(cg: *CG, name: string) -> string {
+    if cg.structs[name] || cg.enums[name] {
+        return name
+    }
+    if !hasDot(name) && str.Len(cg.currentModule) > 0 && !str.Equal(cg.currentModule, "main") {
+        q := cg.currentModule + "." + name
+        if cg.structs[q] || cg.enums[q] {
+            return q
+        }
+    }
+    return name
+}
+
+
+// lookupAlias resolves a type alias name to its aliased AST type,
+// applying the same module qualification rules as resolveTypeName. The
+// boolean result reports whether an alias existed.
+fn lookupAlias(cg: *CG, name: string) -> (ast.Type, bool) {
+    if v, ok := cg.aliases[name]; ok {
+        return v, true
+    }
+    if !hasDot(name) && str.Len(cg.currentModule) > 0 && !str.Equal(cg.currentModule, "main") {
+        q := cg.currentModule + "." + name
+        if v, ok := cg.aliases[q]; ok {
+            return v, true
+        }
+    }
+    return ast.Type{}, false
+}
+
+// namedCType lowers a named (non-builtin-composite) type to C: builtins,
+// errors.Error, payload-free enums (int32_t), and structs. Anything else is
+// unsupported and diagnosed rather than guessed.
+fn namedCType(cg: *CG, name: string, file: string, lineNo: int, col: int) -> string {
+    b := builtinCType(name)
+    if str.Len(b) > 0 {
+        return b
+    }
+    if str.Equal(name, "errors.Error") {
+        return "errors_Error"
+    }
+    r := resolveTypeName(cg, name)
+    if cg.enums[r] {
+        return "int32_t"
+    }
+    if cg.structs[r] {
+        return "struct " + sanitize(r)
+    }
+    posError(cg, file, lineNo, col, "unsupported or unknown type '" + name + "'")
+    return ""
+}
+
+// astCType lowers a source-level AST type annotation to its C spelling,
+// diagnosing unsupported constructs. See astCTypeDepth.
+fn astCType(cg: *CG, t: ast.Type, file: string, lineNo: int, col: int) -> string {
+    return astCTypeDepth(cg, t, file, lineNo, col, 0)
+}
+
+// astCTypeDepth is the recursive implementation of astCType. The depth
+// counter bounds type-alias expansion so cyclic aliases terminate in a
+// diagnostic instead of unbounded recursion.
+fn astCTypeDepth(cg: *CG, t: ast.Type, file: string, lineNo: int, col: int, depth: int) -> string {
+    if t.kind == ast.TY_NAMED {
+        if len(t.genericArgs) > 0 {
+            posError(cg, file, lineNo, col, "generic type '" + t.name + "' is not yet implemented in the C emitter")
+            return ""
+        }
+        if depth >= 16 {
+            posError(cg, file, lineNo, col, "type expansion is too deep")
+            return ""
+        }
+        if at, ok := lookupAlias(cg, t.name); ok {
+            return astCTypeDepth(cg, at, file, lineNo, col, depth + 1)
+        }
+        return namedCType(cg, t.name, file, lineNo, col)
+    }
+    if t.kind == ast.TY_POINTER && len(t.elem) == 1 {
+        inner := astCType(cg, t.elem[0], file, lineNo, col)
+        if str.Len(inner) == 0 || str.Equal(inner, "void") {
+            return ""
+        }
+        return inner + "*"
+    }
+    if t.kind == ast.TY_CHAN {
+        if !cg.target.threads {
+            capabilityErrorAt(cg, file, lineNo, col, "chan")
+        } else {
+            posError(cg, file, lineNo, col, "chan is not yet implemented in the C emitter")
+        }
+        return ""
+    }
+    if t.kind == ast.TY_ARRAY {
+        posError(cg, file, lineNo, col, "slices/arrays are not yet implemented in the C emitter")
+        return ""
+    }
+    if t.kind == ast.TY_MAP {
+        posError(cg, file, lineNo, col, "maps are not yet implemented in the C emitter")
+        return ""
+    }
+    if t.kind == ast.TY_SET {
+        posError(cg, file, lineNo, col, "sets are not yet implemented in the C emitter")
+        return ""
+    }
+    if t.kind == ast.TY_FUNC {
+        posError(cg, file, lineNo, col, "function values are not yet implemented in the C emitter")
+        return ""
+    }
+    if t.kind == ast.TY_TUPLE {
+        posError(cg, file, lineNo, col, "tuple types are not yet implemented in the C emitter")
+        return ""
+    }
+    posError(cg, file, lineNo, col, "unknown AST type kind " + strconv.Itoa(t.kind))
+    return ""
+}
+
+// tupleTypePart converts a C element type into a stable identifier fragment
+// for structural multi-return tuple type names.
+fn tupleTypePart(ct: string) -> string {
+    out := str.Replace(ct, "struct ", "struct_")
+    out = str.Replace(out, "*", "_ptr")
+    out = str.Replace(out, " ", "_")
+    return out
+}
+
+// tupleShapeKey joins element C types into the canonical key identifying
+// one structural tuple shape, so all multi-return signatures with the same
+// element types share one generated struct.
+fn tupleShapeKey(cts: []string) -> string {
+    key := ""
+    for i := 0; i < len(cts); i = i + 1 {
+        if i > 0 {
+            key = key + "|"
+        }
+        key = key + cts[i]
+    }
+    return key
+}
+
+// tupleCTypeFromCTypes returns the structural C aggregate used for a Skink
+// multi-return tuple. One typedef is emitted per element-type shape, so tuple
+// values can be forwarded without depending on the producing function's name.
+fn tupleCTypeFromCTypes(cg: *CG, cts: []string) -> string {
+    if len(cts) < 2 {
+        return ""
+    }
+    key := tupleShapeKey(cts)
+    name := cg.tupleNames[key]
+    if str.Len(name) == 0 {
+        name = "skink_tuple" + strconv.Itoa(len(cts))
+        for i := 0; i < len(cts); i = i + 1 {
+            name = name + "_" + tupleTypePart(cts[i])
+        }
+        cg.tupleNames[key] = name
+        cg.tupleKeys = append(cg.tupleKeys, key)
+    }
+    return "struct " + name
+}
+
+// tupleCTypeFromChecker derives a structural tuple type from a checker
+// tuple type, registering the shape as a side effect.
+fn tupleCTypeFromChecker(cg: *CG, t: checker.TType, file: string, lineNo: int, col: int) -> string {
+    cts := []string{}
+    for i := 0; i < len(t.tupleTypes); i = i + 1 {
+        ct := checkerCType(cg, t.tupleTypes[i], file, lineNo, col)
+        if str.Len(ct) == 0 || str.Equal(ct, "void") {
+            return ""
+        }
+        cts = append(cts, ct)
+    }
+    return tupleCTypeFromCTypes(cg, cts)
+}
+
+// tupleCTypeFromAST derives a structural tuple type from a list of AST
+// return-type annotations, registering the shape as a side effect.
+fn tupleCTypeFromAST(cg: *CG, types: []ast.Type, file: string, lineNo: int, col: int) -> string {
+    cts := []string{}
+    for i := 0; i < len(types); i = i + 1 {
+        ct := astCType(cg, types[i], file, lineNo, col)
+        if str.Len(ct) == 0 || str.Equal(ct, "void") {
+            return ""
+        }
+        cts = append(cts, ct)
+    }
+    return tupleCTypeFromCTypes(cg, cts)
+}
+
+// checkerCType lowers a checker-inferred semantic type to its C spelling.
+// This is the type authority for expression-driven emission; unsupported
+// kinds are diagnosed rather than approximated.
+fn checkerCType(cg: *CG, t: checker.TType, file: string, lineNo: int, col: int) -> string {
+    if t.kind == checker.TK_BUILTIN {
+        b := builtinCType(t.name)
+        if str.Len(b) > 0 {
+            return b
+        }
+        posError(cg, file, lineNo, col, "unsupported builtin type '" + t.name + "'")
+        return ""
+    }
+    if t.kind == checker.TK_NAMED {
+        return namedCType(cg, t.name, file, lineNo, col)
+    }
+    if t.kind == checker.TK_ERROR {
+        posError(cg, file, lineNo, col, "the error interface is not yet implemented in the C emitter")
+        return ""
+    }
+    if t.kind == checker.TK_POINTER && len(t.elem) == 1 {
+        inner := checkerCType(cg, t.elem[0], file, lineNo, col)
+        if str.Len(inner) == 0 || str.Equal(inner, "void") {
+            return ""
+        }
+        return inner + "*"
+    }
+    if t.kind == checker.TK_TUPLE {
+        return tupleCTypeFromChecker(cg, t, file, lineNo, col)
+    }
+    if t.kind == checker.TK_CHAN {
+        if !cg.target.threads {
+            capabilityErrorAt(cg, file, lineNo, col, "chan")
+        } else {
+            posError(cg, file, lineNo, col, "chan is not yet implemented in the C emitter")
+        }
+        return ""
+    }
+    posError(cg, file, lineNo, col, "type '" + typeName(t) + "' is not yet implemented in the C emitter")
+    return ""
+}
+
+// zeroValue returns the C zero/empty value expression for a lowered type,
+// matching Skink's zero-value semantics: empty string for SkinkStr, empty
+// message for errors.Error, NULL for pointers, zero-init for aggregates.
+fn zeroValue(cType: string) -> string {
+    if str.Equal(cType, "SkinkStr") {
+        return "skink_str_lit(\"\",0)"
+    }
+    if str.Equal(cType, "errors_Error") {
+        return "(errors_Error)" + "{" + "skink_str_lit(\"\",0)" + "}"
+    }
+    if str.EndsWith(cType, "*") {
+        return "NULL"
+    }
+    if str.StartsWith(cType, "struct ") {
+        return "(" + cType + "){0}"
+    }
+    return "0"
+}
+
+// === import and symbol resolution ===
+
+// scanImport records the file-local module alias bindings for one import
+// declaration and validates the import against target capabilities (noStd
+// restricts stdlib imports; boards without GPIO/UART metadata reject the
+// corresponding mcu imports).
+fn scanImport(cg: *CG, s: ast.Stmt) {
+    imp := s.decl.importPath
+    alias := s.decl.importAlias
+    if str.Len(alias) == 0 {
+        alias = lastPathSegment(imp)
+    }
+    cg.importAliases[s.filePath + "|" + alias] = lastPathSegment(imp)
+
+    if cg.target.noStd && str.StartsWith(imp, "std/") {
+        ok := str.Equal(imp, "std/io") || str.Equal(imp, "std/str") || str.Equal(imp, "std/errors")
+        if !ok {
+            stmtError(cg, s, "import \"" + imp + "\" is not supported on noStd target '" + cg.target.name + "'")
+        }
+    }
+    if str.Equal(imp, "mcu/gpio") && cg.target.gpioCount <= 0 {
+        stmtError(cg, s, "import \"mcu/gpio\" is not supported on board '" + cg.target.name + "' (no GPIO peripheral metadata)")
+    }
+    if str.Equal(imp, "mcu/uart") && cg.target.uartCount <= 0 {
+        stmtError(cg, s, "import \"mcu/uart\" is not supported on board '" + cg.target.name + "' (no UART peripheral metadata)")
+    }
+}
+
+// rewriteAlias replaces the first dotted segment of a name with the real
+// module name when that segment is a file-local import alias. Names without
+// an alias binding pass through unchanged.
+fn rewriteAlias(cg: *CG, name: string) -> string {
+    dot := str.IndexOf(name, ".")
+    if dot < 0 {
+        return name
+    }
+    first := str.Substr(name, 0, dot)
+    mod := cg.importAliases[cg.currentFile + "|" + first]
+    if str.Len(mod) == 0 {
+        return name
+    }
+    return mod + str.Substr(name, dot, str.Len(name) - dot)
+}
+
+// localQualifiedName resolves a possibly-unqualified symbol name to its
+// canonical qualified form, preferring current-module qualification when
+// the qualified spelling is a known function, const, global, struct, or
+// enum, and applying import-alias rewriting throughout.
+fn localQualifiedName(cg: *CG, name: string) -> string {
+    if hasDot(name) {
+        return rewriteAlias(cg, name)
+    }
+    if str.Len(cg.currentModule) > 0 && !str.Equal(cg.currentModule, "main") {
+        q := cg.currentModule + "." + name
+        if cg.fns[q] || cg.externs[q] || cg.consts[q] || cg.globals[q] || cg.structs[q] || cg.enums[q] {
+            return q
+        }
+    }
+    return rewriteAlias(cg, name)
+}
+
+// cFunctionName maps a qualified Skink function name to its C symbol. The
+// entry function is always emitted as main_skink so the generated C main
+// wrapper can call it regardless of its source spelling.
+fn cFunctionName(qname: string, entryName: string) -> string {
+    if str.Equal(qname, entryName) {
+        return "main_skink"
+    }
+    return sanitize(qname)
+}
+
+// cExternName maps an extern declaration to the bare C symbol it refers
+// to: externs name existing C functions, so module qualification is dropped.
+fn cExternName(qname: string) -> string {
+    return unqual(qname)
+}
+
+// variantCName returns the collision-resistant C macro name for one enum
+// variant. The canonical checker keeps variant spellings globally unique
+// across a compilation, while the C macro still carries its owning enum so
+// generated output remains explicit and debuggable.
+fn variantCName(cg: *CG, name: string) -> string {
+    owner := cg.variantOwner[name]
+    if str.Len(owner) > 0 {
+        return sanitize(owner + "." + name)
+    }
+    return sanitize(name)
+}
+
+// === expressions ===
+
+// emitStringLit lowers a string literal. On progmem targets the bytes are
+// emitted once into flash storage in the literals section; otherwise the
+// literal is inlined as a length-carrying skink_str_lit construction.
+fn emitStringLit(cg: *CG, s: string) -> string {
+    esc := escapeC(s)
+    n := strconv.Itoa(str.Len(s))
+    if cg.target.progmem {
+        cg.tmp = cg.tmp + 1
+        name := "_skink_str_" + strconv.Itoa(cg.tmp)
+        cg.lits.Write("static const char " + name + "[] PROGMEM = \"" + esc + "\";\n")
+        return "skink_str_lit_pgm(" + name + "," + n + ")"
+    }
+    return "skink_str_lit(\"" + esc + "\"," + n + ")"
+}
+
+// uint64Decimal renders an unsigned 64-bit integer without relying on the
+// host compiler's 32-bit Skink int type.
+fn uint64Decimal(v: uint64) -> string {
+    if v == uint64(0) {
+        return "0"
+    }
+    out := ""
+    x := v
+    for x > uint64(0) {
+        d := x % uint64(10)
+        out = str.Substr("0123456789", int(d), 1) + out
+        x = x / uint64(10)
+    }
+    return out
+}
+
+// parseUInt64Literal parses the magnitude of a Skink integer literal in any
+// supported base (decimal, 0x, 0b, 0o), ignoring '_' separators.  The boolean
+// results are (negative, ok); overflow is a hard failure rather than a wrap.
+fn parseUInt64Literal(s: string) -> (uint64, bool, bool) {
+    n := str.Len(s)
+    if n == 0 {
+        return uint64(0), false, false
+    }
+    i := 0
+    neg := false
+    if s[0] == 45 {
+        neg = true
+        i = 1
+    } else if s[0] == 43 {
+        i = 1
+    }
+    base := uint64(10)
+    if i + 1 < n && s[i] == 48 {
+        p := s[i + 1]
+        if p == 120 || p == 88 {
+            base = uint64(16)
+            i = i + 2
+        } else if p == 98 || p == 66 {
+            base = uint64(2)
+            i = i + 2
+        } else if p == 111 || p == 79 {
+            base = uint64(8)
+            i = i + 2
+        }
+    }
+    result := uint64(0)
+    maxu := uint64(0) - uint64(1)
+    digits := 0
+    for i < n {
+        c := s[i]
+        if c == 95 {
+            i = i + 1
+            continue
+        }
+        digit := -1
+        if c >= 48 && c <= 57 {
+            digit = c - 48
+        } else if c >= 97 && c <= 102 {
+            digit = c - 87
+        } else if c >= 65 && c <= 70 {
+            digit = c - 55
+        }
+        if digit < 0 || uint64(digit) >= base {
+            return uint64(0), neg, false
+        }
+        ud := uint64(digit)
+        if result > (maxu - ud) / base {
+            return uint64(0), neg, false
+        }
+        result = result * base + ud
+        digits = digits + 1
+        i = i + 1
+    }
+    if digits == 0 {
+        return uint64(0), neg, false
+    }
+    return result, neg, true
+}
+
+// emitIntLit lowers an integer literal exactly: the source text is parsed
+// as a uint64 magnitude (independent of the host compiler's 32-bit int) and
+// given the C suffix required by the checker's type for the literal, so the
+// emitted constant never silently narrows or picks an extended C type.
+fn emitIntLit(cg: *CG, e: ast.Expr) -> string {
+    lit := e.strVal
+    if str.Len(lit) == 0 {
+        // Monomorphized/generated ASTs should retain strVal, but older AST
+        // producers may not.  This fallback is exact only for the host-int
+        // range; the parser path above is the normal path.
+        lit = strconv.Itoa(e.intVal)
+    }
+    mag, neg, ok := parseUInt64Literal(lit)
+    if !ok {
+        exprError(cg, e, "integer literal '" + lit + "' is invalid or overflows uint64")
+        return "0"
+    }
+    txt := uint64Decimal(mag)
+    if neg {
+        txt = "-" + txt
+    }
+    maxSigned64 := (uint64(1) << 63) - uint64(1)
+    if mag > maxSigned64 {
+        // Decimal literals larger than int64max need an explicit unsigned
+        // suffix; otherwise C compilers either diagnose them or choose an
+        // implementation-defined extended type.
+        return txt + "ULL"
+    }
+    t := checker.exprTypeLookup(cg.checker, cg.currentFile, cg.exprCtx, e.line, e.col)
+    if t.kind == checker.TK_BUILTIN {
+        if str.Equal(t.name, "int64") {
+            return txt + "LL"
+        }
+        if str.Equal(t.name, "uint64") {
+            return txt + "ULL"
+        }
+        if str.Equal(t.name, "uint") || str.Equal(t.name, "uint32") {
+            return txt + "U"
+        }
+    }
+    return txt
+}
+
+// emitUnaryMinusInt handles the two signed-minimum edge cases that cannot be
+// written as a positive C literal of the same signed type.  Other negative
+// literals use the ordinary unary-minus path.
+fn emitUnaryMinusInt(cg: *CG, e: ast.Expr, inner: ast.Expr) -> (string, bool) {
+    if inner.kind != ast.EX_INT {
+        return "", false
+    }
+    mag, neg, ok := parseUInt64Literal(inner.strVal)
+    if !ok || neg {
+        return "", false
+    }
+    bit31 := uint64(1) << 31
+    bit63 := uint64(1) << 63
+    if mag == bit63 {
+        return "(-9223372036854775807LL - 1)", true
+    }
+    if mag == bit31 {
+        return "(-2147483647 - 1)", true
+    }
+    return "", false
+}
+
+// floatLitC normalizes a Skink floating literal for C99.  The parser stores
+// the original literal text in strVal (floatVal is not reliable); underscore
+// separators are stripped and exponent-only literals gain a decimal point.
+fn floatLitC(s: string) -> string {
+    out := ""
+    hasDot := false
+    hasExp := false
+    for i := 0; i < str.Len(s); i = i + 1 {
+        c := s[i]
+        if c == 95 {
+            continue
+        }
+        if c == 46 {
+            hasDot = true
+        }
+        if c == 101 || c == 69 {
+            hasExp = true
+        }
+        out = out + str.Substr(s, i, 1)
+    }
+    if !hasDot {
+        if hasExp {
+            epos := str.IndexOf(out, "e")
+            if epos < 0 {
+                epos = str.IndexOf(out, "E")
+            }
+            out = str.Substr(out, 0, epos) + ".0" + str.Substr(out, epos, str.Len(out) - epos)
+        } else {
+            out = out + ".0"
+        }
+    }
+    return out
+}
+
+// emitIdentifier lowers a bare identifier: locals pass through unchanged,
+// while consts, enum variants, and globals are rewritten to their qualified
+// C spellings. Function values and unresolved names are deliberately
+// rejected rather than guessed.
+fn emitIdentifier(cg: *CG, e: ast.Expr) -> string {
+    name := e.ident
+    if len(e.genericArgs) > 0 {
+        return unsupportedExpr(cg, e, "generic function/type values")
+    }
+    if isLocalName(cg, name) {
+        return name
+    }
+    q := localQualifiedName(cg, name)
+    if cg.consts[q] {
+        return sanitize(q)
+    }
+    if cg.consts[name] {
+        return sanitize(name)
+    }
+    if cg.variants[name] {
+        return variantCName(cg, name)
+    }
+    if cg.variants[q] {
+        return variantCName(cg, q)
+    }
+    if cg.globals[name] {
+        return cGlobalName(name)
+    }
+    if cg.globals[q] {
+        return cGlobalName(q)
+    }
+    // A function used as a value is deliberately rejected: closures and
+    // function pointers are outside the tracer subset.
+    if cg.fns[name] || cg.fns[q] || cg.externs[name] || cg.externs[q] {
+        return unsupportedExpr(cg, e, "function values")
+    }
+    return unsupportedExpr(cg, e, "identifier '" + name + "' (constants with non-int initializers, function values, or unresolved names)")
+}
+
+// typeConversionCType returns the target C type when a call-shaped
+// expression is actually a conversion to a numeric or simple-enum type.
+// Returns "" when the name is not a convertible type, letting the call
+// path handle it.
+fn typeConversionCType(cg: *CG, name: string, e: ast.Expr) -> string {
+    q := resolveTypeName(cg, name)
+    if cg.enums[q] {
+        return "int32_t"
+    }
+    b := builtinCType(name)
+    if str.Len(b) == 0 || str.Equal(name, "string") || str.Equal(name, "void") {
+        return ""
+    }
+    return b
+}
+
+// emitPrintCall lowers print/println family calls. Arguments are sequenced
+// with C's comma operator (guaranteed left-to-right, unlike call argument
+// order) into per-type runtime print routines; println appends the newline
+// primitive as the final comma element.
+fn emitPrintCall(cg: *CG, e: ast.Expr, newline: bool) -> string {
+    pieces := ""
+    for i := 0; i < len(e.callArgs); i = i + 1 {
+        a := e.callArgs[i]
+        av := emitExpr(cg, a)
+        at := exprType(cg, a)
+        part := ""
+        if typeIsString(at) {
+            part = "skink_print_str(" + av + ")"
+        } else if typeIsBool(at) {
+            part = "skink_print_bool(" + av + ")"
+        } else if typeIsInteger(at) {
+            if str.Equal(at.name, "int64") {
+                part = "skink_print_i64(" + av + ")"
+            } else if str.Equal(at.name, "uint64") {
+                part = "skink_print_u64(" + av + ")"
+            } else if isUnsignedIntName(at.name) {
+                part = "skink_print_u32(" + av + ")"
+            } else {
+                part = "skink_print_i32(" + av + ")"
+            }
+        } else {
+            exprError(cg, a, "print/println argument type '" + typeName(at) + "' is not supported by the runtime")
+            part = "0"
+        }
+        if i == 0 {
+            pieces = part
+        } else {
+            pieces = pieces + "," + part
+        }
+    }
+    if newline {
+        if len(e.callArgs) == 0 {
+            return "skink_print_nl()"
+        }
+        return "(" + pieces + ",skink_print_nl())"
+    }
+    if len(pieces) == 0 {
+        return "(void)0"
+    }
+    return "(" + pieces + ")"
+}
+
+// validateGpioCall rejects literal pin numbers that cannot exist on the
+// selected board. Non-literal pin expressions remain runtime-checked; the
+// compile-time pass must not guess values.
+fn validateGpioCall(cg: *CG, e: ast.Expr) {
+    if len(e.callArgs) == 0 || cg.target.gpioCount <= 0 {
+        return
+    }
+    a := e.callArgs[0]
+    pin := 0
+    isLit := false
+    neg := false
+    if a.kind == ast.EX_INT {
+        pin = a.intVal
+        isLit = true
+    } else if a.kind == ast.EX_PREFIX && len(a.prefixRight) == 1 && a.prefixRight[0].kind == ast.EX_INT {
+        pin = a.prefixRight[0].intVal
+        isLit = true
+        neg = str.Equal(a.prefixOp, "-")
+    }
+    if !isLit {
+        return
+    }
+    if neg {
+        pin = -pin
+    }
+    if pin < 0 || pin >= cg.target.gpioCount {
+        exprError(cg, a, "GPIO pin " + strconv.Itoa(pin) + " is outside board '" + cg.target.name + "' range 0.." + strconv.Itoa(cg.target.gpioCount - 1))
+    }
+}
+
+// emitMappedCall intercepts calls to builtins and stdlib functions that
+// the tracer runtime implements directly (print, len, str operations,
+// errors constructors, board peripherals). The boolean result reports
+// whether the call was recognized; unrecognized names fall through to
+// ordinary call lowering.
+fn emitMappedCall(cg: *CG, e: ast.Expr, fname: string) -> (string, bool) {
+    n := len(e.callArgs)
+    isGpio := str.Equal(fname, "gpio.Mode") || str.Equal(fname, "gpio.Write") ||
+        str.Equal(fname, "gpio.Read") || str.Equal(fname, "gpio.Toggle")
+    if isGpio {
+        validateGpioCall(cg, e)
+        return "", false
+    }
+    if str.Equal(fname, "println") || str.Equal(fname, "io.PrintLine") || str.Equal(fname, "io.PrintErrorLine") {
+        return emitPrintCall(cg, e, true), true
+    }
+    if str.Equal(fname, "print") || str.Equal(fname, "io.Print") {
+        return emitPrintCall(cg, e, false), true
+    }
+    if str.Equal(fname, "io.Itoa") && n == 1 {
+        return "skink_itoa(" + emitExpr(cg, e.callArgs[0]) + ")", true
+    }
+    if str.Equal(fname, "io.Itoa64") && n == 1 {
+        return "skink_itoa64(" + emitExpr(cg, e.callArgs[0]) + ")", true
+    }
+    if str.Equal(fname, "str.Len") && n == 1 {
+        return "skink_str_len(" + emitExpr(cg, e.callArgs[0]) + ")", true
+    }
+    if str.Equal(fname, "str.Concat") && n == 2 {
+        return "skink_str_concat(" + emitExpr(cg, e.callArgs[0]) + "," + emitExpr(cg, e.callArgs[1]) + ")", true
+    }
+    if str.Equal(fname, "str.Substr") && n == 3 {
+        return "skink_str_sub(" + emitExpr(cg, e.callArgs[0]) + "," + emitExpr(cg, e.callArgs[1]) + "," + emitExpr(cg, e.callArgs[2]) + ")", true
+    }
+    if str.Equal(fname, "len") && n == 1 {
+        at := exprType(cg, e.callArgs[0])
+        if typeIsString(at) {
+            return "skink_str_len(" + emitExpr(cg, e.callArgs[0]) + ")", true
+        }
+        exprError(cg, e, "len is implemented only for strings in the C emitter")
+        return "0", true
+    }
+    if str.Equal(fname, "panic") && n == 1 {
+        return "skink_panic(" + emitExpr(cg, e.callArgs[0]) + ")", true
+    }
+    if str.Equal(fname, "close") {
+        return capabilityErrorExpr(cg, e, "close(chan)"), true
+    }
+    if str.Equal(fname, "errors.New") && n == 1 {
+        return "(errors_Error){skink_str_retain(" + emitExpr(cg, e.callArgs[0]) + ")}", true
+    }
+    if str.Equal(fname, "errors.None") && n == 0 {
+        return "(errors_Error)" + "{" + "skink_str_lit(\"\",0)" + "}", true
+    }
+    return "", false
+}
+
+// methodOwnerFromType extracts the struct type that receives a method call.
+// Both T and *T receivers are accepted; every other receiver kind remains
+// outside the small instance-method subset.
+fn methodOwnerFromType(cg: *CG, t: checker.TType) -> (string, bool) {
+    if t.kind == checker.TK_NAMED {
+        owner := resolveTypeName(cg, t.name)
+        if cg.structs[owner] {
+            return owner, true
+        }
+    }
+    if t.kind == checker.TK_POINTER && len(t.elem) == 1 && t.elem[0].kind == checker.TK_NAMED {
+        owner := resolveTypeName(cg, t.elem[0].name)
+        if cg.structs[owner] {
+            return owner, true
+        }
+    }
+    return "", false
+}
+
+// isGlobalValueName reports whether name resolves to a module-level
+// variable, used to distinguish Type.Method static-call spellings from
+// instance calls on a global of struct type.
+fn isGlobalValueName(cg: *CG, name: string) -> bool {
+    return cg.globals[name] || cg.globals[globalKey(cg, name)]
+}
+
+// emitMethodCall lowers obj.method(args) by passing the receiver explicitly
+// as the first parameter. Value receivers are passed by value (the callee's
+// normal parameter retain preserves ownership); pointer receivers use the
+// receiver address, with checker-compatible implicit address-of for values.
+fn emitMethodCall(cg: *CG, e: ast.Expr, callee: ast.Expr) -> (string, bool) {
+    if callee.kind != ast.EX_FIELD || len(callee.fieldTarget) != 1 {
+        return "", false
+    }
+    recvE := callee.fieldTarget[0]
+    if recvE.kind == ast.EX_IDENT {
+        alias := cg.importAliases[cg.currentFile + "|" + recvE.ident]
+        if str.Len(alias) > 0 {
+            return "", false
+        }
+        typeName := resolveTypeName(cg, recvE.ident)
+        if cg.structs[typeName] && !isLocalName(cg, recvE.ident) && !isGlobalValueName(cg, recvE.ident) {
+            exprError(cg, e, "static method calls are not yet implemented in the C emitter")
+            return "0", true
+        }
+    }
+    rt := exprType(cg, recvE)
+    // errors.Error is a runtime-mapped standard type rather than an emitted
+    // user struct, but its Error() method is part of the language's error
+    // contract. Lower the pure message accessor directly.
+    if typeIsError(rt) && str.Equal(callee.fieldName, "Error") && len(e.callArgs) == 0 {
+        return "(" + emitExpr(cg, recvE) + ").message", true
+    }
+    owner, isRecvStruct := methodOwnerFromType(cg, rt)
+    if !isRecvStruct {
+        return "", false
+    }
+    q := owner + "." + callee.fieldName
+    md := cg.methodDecls[q]
+    if !cg.fns[q] || len(md.fnParams) == 0 {
+        return unsupportedExpr(cg, e, "method '" + q + "' is not implemented or does not exist"), true
+    }
+    if len(e.genericArgs) > 0 || len(callee.genericArgs) > 0 {
+        return unsupportedExpr(cg, e, "generic method calls"), true
+    }
+
+    selfCT := astCType(cg, md.fnParams[0].typ[0], cg.currentFile, e.line, e.col)
+    if str.Len(selfCT) == 0 {
+        return "0", true
+    }
+    recvC := emitExpr(cg, recvE)
+    if str.EndsWith(selfCT, "*") && rt.kind != checker.TK_POINTER {
+        recvC = "&(" + recvC + ")"
+    }
+
+    args := recvC
+    for i := 0; i < len(e.callArgs); i = i + 1 {
+        args = args + ", " + emitExpr(cg, e.callArgs[i])
+    }
+    return cFunctionName(q, cg.entryName) + "(" + args + ")", true
+}
+
+// emitCall lowers a function call. Resolution order matters: mapped
+// builtins first, then type conversions (which are syntactically calls),
+// then methods, then ordinary qualified functions and externs. Anything
+// unresolved is a diagnostic, never a guess.
+fn emitCall(cg: *CG, e: ast.Expr) -> string {
+    if len(e.callFunc) != 1 {
+        return unsupportedExpr(cg, e, "malformed call")
+    }
+    callee := e.callFunc[0]
+    fname := flattenExprName(callee)
+    if str.Len(fname) == 0 {
+        // Method calls on temporary or computed receivers do not flatten to a
+        // function name because their receiver is an arbitrary expression.
+        // Give the method lowering the first chance to recognize that shape
+        // before rejecting the call as an indirect/function-value call.
+        tempMethodText, tempIsMethod := emitMethodCall(cg, e, callee)
+        if tempIsMethod {
+            return tempMethodText
+        }
+        return unsupportedExpr(cg, e, "indirect or non-name function calls")
+    }
+    fname = rewriteAlias(cg, fname)
+
+    mapped, ok := emitMappedCall(cg, e, fname)
+    if ok {
+        return mapped
+    }
+
+    // Numeric and simple-enum conversions are represented syntactically as
+    // calls.  Only lossless-in-C representation changes are implemented here;
+    // string construction/parsing is intentionally rejected rather than
+    // approximated.
+    if len(e.callArgs) == 1 && callee.kind == ast.EX_IDENT {
+        ct := typeConversionCType(cg, fname, e)
+        if str.Len(ct) > 0 {
+            if str.Equal(fname, "bool") {
+                return "((" + emitExpr(cg, e.callArgs[0]) + ") != 0)"
+            }
+            return "((" + ct + ")(" + emitExpr(cg, e.callArgs[0]) + "))"
+        }
+    }
+
+    if callee.kind == ast.EX_IDENT && len(callee.genericArgs) > 0 {
+        return unsupportedExpr(cg, e, "generic calls")
+    }
+
+    methodText, isMethod := emitMethodCall(cg, e, callee)
+    if isMethod {
+        return methodText
+    }
+
+    q := localQualifiedName(cg, fname)
+    cname := ""
+    if cg.externs[q] {
+        cname = cExternName(q)
+    } else if cg.externs[fname] {
+        cname = cExternName(fname)
+    } else if cg.fns[q] {
+        cname = cFunctionName(q, cg.entryName)
+    } else if cg.fns[fname] {
+        cname = cFunctionName(fname, cg.entryName)
+    } else {
+        if callee.kind == ast.EX_FIELD {
+            return unsupportedExpr(cg, e, "method calls or unresolved module function '" + fname + "'")
+        }
+        return unsupportedExpr(cg, e, "unknown or unsupported function '" + fname + "'")
+    }
+
+    args := ""
+    for i := 0; i < len(e.callArgs); i = i + 1 {
+        if i > 0 {
+            args = args + ", "
+        }
+        args = args + emitExpr(cg, e.callArgs[i])
+    }
+    return cname + "(" + args + ")"
+}
+
+// emitInfix lowers a binary operator. Strings route to runtime concat/eq
+// helpers; error-to-nil comparisons use the empty-message representation;
+// narrow integer arithmetic is explicitly promoted and truncated back so C
+// integer promotion cannot leak unwrapped values into comparisons. Narrow
+// mixed-sign comparisons are safe in C because every narrow integer value is
+// exactly representable after integer promotion; non-scalar equality remains
+// explicitly rejected.
+fn emitInfix(cg: *CG, e: ast.Expr) -> string {
+    op := e.infixOp
+    if str.Equal(op, "<-") {
+        return capabilityErrorExpr(cg, e, "channel send")
+    }
+    if str.Equal(op, "in") {
+        return unsupportedExpr(cg, e, "set membership")
+    }
+    if str.Equal(op, "**") {
+        return unsupportedExpr(cg, e, "exponentiation")
+    }
+    if str.Equal(op, "@") {
+        return unsupportedExpr(cg, e, "tensor matrix multiplication")
+    }
+
+    allowed := str.Equal(op, "+") || str.Equal(op, "-") || str.Equal(op, "*") || str.Equal(op, "/") ||
+        str.Equal(op, "%") || str.Equal(op, "==") || str.Equal(op, "!=") || str.Equal(op, "<") ||
+        str.Equal(op, "<=") || str.Equal(op, ">") || str.Equal(op, ">=") || str.Equal(op, "&&") ||
+        str.Equal(op, "||") || str.Equal(op, "&") || str.Equal(op, "|") || str.Equal(op, "^") ||
+        str.Equal(op, "<<") || str.Equal(op, ">>")
+    if !allowed {
+        return unsupportedExpr(cg, e, "infix operator '" + op + "'")
+    }
+
+    leftE := e.infixLeft[0]
+    rightE := e.infixRight[0]
+    lt := exprType(cg, leftE)
+    rt := exprType(cg, rightE)
+    l := emitExpr(cg, leftE)
+    r := emitExpr(cg, rightE)
+
+    if str.Equal(op, "+") && (typeIsString(lt) || typeIsString(rt)) {
+        return "skink_str_concat(" + l + "," + r + ")"
+    }
+    if (str.Equal(op, "==") || str.Equal(op, "!=")) && (typeIsString(lt) || typeIsString(rt)) {
+        eq := "skink_str_eq(" + l + "," + r + ")"
+        if str.Equal(op, "!=") {
+            return "(!" + eq + ")"
+        }
+        return eq
+    }
+
+    // The lightweight errors implementation represents nil as an empty
+    // message, matching the host compiler's null-or-empty-string semantics.
+    if (str.Equal(op, "==") || str.Equal(op, "!=")) && typeIsError(lt) && rightE.kind == ast.EX_NIL {
+        if str.Equal(op, "==") {
+            return "(" + l + ").message.n == 0"
+        }
+        return "(" + l + ").message.n != 0"
+    }
+    if (str.Equal(op, "==") || str.Equal(op, "!=")) && typeIsError(rt) && leftE.kind == ast.EX_NIL {
+        if str.Equal(op, "==") {
+            return "(" + r + ").message.n == 0"
+        }
+        return "(" + r + ").message.n != 0"
+    }
+
+    if str.Equal(op, "==") || str.Equal(op, "!=") {
+        if !typeIsScalar(cg, lt) || !typeIsScalar(cg, rt) {
+            return unsupportedExpr(cg, e, "equality for values of type '" + typeName(lt) + "'")
+        }
+    } else if !str.Equal(op, "&&") && !str.Equal(op, "||") {
+        intOnly := str.Equal(op, "%") || str.Equal(op, "&") || str.Equal(op, "|") || str.Equal(op, "^") ||
+            str.Equal(op, "<<") || str.Equal(op, ">>")
+        numericOK := typeIsNumeric(lt) || (lt.kind == checker.TK_NAMED && cg.enums[resolveTypeName(cg, lt.name)])
+        if intOnly {
+            numericOK = typeIsInteger(lt) || (lt.kind == checker.TK_NAMED && cg.enums[resolveTypeName(cg, lt.name)])
+        }
+        if !numericOK {
+            return unsupportedExpr(cg, e, "operator '" + op + "' for type '" + typeName(lt) + "'")
+        }
+    }
+
+    arith := str.Equal(op, "+") || str.Equal(op, "-") || str.Equal(op, "*") || str.Equal(op, "/") ||
+        str.Equal(op, "%") || str.Equal(op, "&") || str.Equal(op, "|") || str.Equal(op, "^") ||
+        str.Equal(op, "<<") || str.Equal(op, ">>")
+    if arith {
+        // C promotes int8/uint8/int16/uint16 operands before evaluating the
+        // operator, while Skink arithmetic keeps the narrower result type.
+        // Widen explicitly to a 32-bit type, evaluate there, and cast the
+        // result back so comparisons do not observe the unwrapped C value.
+        resultT := exprType(cg, e)
+        if resultT.kind == checker.TK_BUILTIN && isNarrowIntName(resultT.name) {
+            promote := "int32_t"
+            if str.Equal(resultT.name, "uint8") || str.Equal(resultT.name, "uint16") || str.Equal(resultT.name, "byte") {
+                promote = "uint32_t"
+            }
+            pl := "((" + promote + ")(" + l + "))"
+            pr := "((" + promote + ")(" + r + "))"
+            return "((" + builtinCType(resultT.name) + ")((" + pl + " " + op + " " + pr + ")))"
+        }
+    }
+    return "(" + l + " " + op + " " + r + ")"
+}
+
+// emitField lowers field access: const and enum-variant spellings first
+// (they are syntactically field accesses), then genuine struct field reads
+// using '.' or '->' depending on whether the target is a pointer.
+fn emitField(cg: *CG, e: ast.Expr) -> string {
+    flat := flattenExprName(e)
+    flat = rewriteAlias(cg, flat)
+    if cg.consts[flat] {
+        return sanitize(flat)
+    }
+    qflat := localQualifiedName(cg, flat)
+    if cg.consts[qflat] {
+        return sanitize(qflat)
+    }
+
+    // Qualified simple-enum variant spellings are accepted when the target
+    // identifier is the enum type; bare variants remain the canonical form.
+    if len(e.fieldTarget) == 1 && e.fieldTarget[0].kind == ast.EX_IDENT {
+        targetName := e.fieldTarget[0].ident
+        enumName := resolveTypeName(cg, targetName)
+        if cg.enums[enumName] {
+            owner := cg.variantOwner[e.fieldName]
+            if str.Equal(owner, enumName) || str.Equal(unqual(owner), unqual(enumName)) {
+                return variantCName(cg, e.fieldName)
+            }
+        }
+        // Cross-module enum variants are spelled helper.Variant even though
+        // the owner key is helper.Enum. The target identifier is then a module
+        // alias, not a value or type, so it must be resolved before generic
+        // field evaluation attempts to treat it as a struct expression.
+        mod := cg.importAliases[cg.currentFile + "|" + targetName]
+        if str.Len(mod) > 0 && cg.variants[e.fieldName] {
+            owner := cg.variantOwner[e.fieldName]
+            if str.StartsWith(owner, mod + ".") {
+                return variantCName(cg, e.fieldName)
+            }
+        }
+    }
+
+    if cg.globals[flat] {
+        return cGlobalName(flat)
+    }
+    if cg.globals[qflat] {
+        return cGlobalName(qflat)
+    }
+
+    if len(e.fieldTarget) != 1 {
+        return unsupportedExpr(cg, e, "malformed field access")
+    }
+    targetE := e.fieldTarget[0]
+    tt := exprType(cg, targetE)
+    base := emitExpr(cg, targetE)
+
+    if typeIsError(tt) && str.Equal(e.fieldName, "message") {
+        return base + ".message"
+    }
+    if tt.kind == checker.TK_POINTER {
+        return base + "->" + e.fieldName
+    }
+    if tt.kind == checker.TK_NAMED {
+        tn := resolveTypeName(cg, tt.name)
+        if cg.structs[tn] {
+            return base + "." + e.fieldName
+        }
+    }
+    return unsupportedExpr(cg, e, "field access '" + flat + "'")
+}
+
+// structLiteralFieldCType resolves the lowered type of one field in a struct
+// literal so the literal can retain owned field values at construction time.
+fn structLiteralFieldCType(cg: *CG, st: checker.TType, ct: string, fieldName: string, e: ast.Expr) -> string {
+    if str.Equal(ct, "errors_Error") && str.Equal(fieldName, "message") {
+        return "SkinkStr"
+    }
+    if st.kind != checker.TK_NAMED {
+        return ""
+    }
+    tn := resolveTypeName(cg, st.name)
+    decl := cg.structDecls[tn]
+    if decl.kind == 0 {
+        return ""
+    }
+    for i := 0; i < len(decl.decl.structFields); i = i + 1 {
+        f := decl.decl.structFields[i]
+        if str.Equal(f.name, fieldName) && len(f.typ) == 1 {
+            return astCType(cg, f.typ[0], cg.currentFile, e.line, e.col)
+        }
+    }
+    return ""
+}
+
+// emitStructLit lowers a struct literal to a C compound literal with
+// designated initializers. Owned field values are retained at construction
+// because the new aggregate becomes an independent owner of them.
+fn emitStructLit(cg: *CG, e: ast.Expr) -> string {
+    st := exprType(cg, e)
+    ct := checkerCType(cg, st, cg.currentFile, e.line, e.col)
+    if !str.StartsWith(ct, "struct ") && !str.Equal(ct, "errors_Error") {
+        return unsupportedExpr(cg, e, "struct literal of type '" + typeName(st) + "'")
+    }
+    fields := ""
+    for i := 0; i < len(e.structLitFields); i = i + 1 {
+        f := e.structLitFields[i]
+        if i > 0 {
+            fields = fields + ", "
+        }
+        value := emitExpr(cg, f.value[0])
+        ft := structLiteralFieldCType(cg, st, ct, f.name, e)
+        if ctypeOwnsMemory(ft) {
+            value = retainExprForType(ft, value)
+        }
+        fields = fields + "." + f.name + " = " + value
+    }
+    if len(e.structLitFields) == 0 {
+        fields = "0"
+    }
+    return "(" + ct + "){" + fields + "}"
+}
+
+// emitTupleExpr lowers an explicit tuple value into the structural aggregate
+// used for multi-return values. Owned elements are retained at construction,
+// just as they are for struct literals, because the aggregate becomes an
+// independent owner.
+fn emitTupleExpr(cg: *CG, e: ast.Expr) -> string {
+    tt := exprType(cg, e)
+    ct := checkerCType(cg, tt, cg.currentFile, e.line, e.col)
+    if tt.kind != checker.TK_TUPLE || str.Len(ct) == 0 {
+        return unsupportedExpr(cg, e, "tuple expression of type '" + typeName(tt) + "'")
+    }
+    fields := ""
+    for i := 0; i < len(e.tupleElems); i = i + 1 {
+        if i > 0 {
+            fields = fields + ", "
+        }
+        value := emitExpr(cg, e.tupleElems[i])
+        elemCT := ""
+        if i < len(tt.tupleTypes) {
+            elemCT = checkerCType(cg, tt.tupleTypes[i], cg.currentFile, e.line, e.col)
+        }
+        if ctypeOwnsMemory(elemCT) {
+            value = retainExprForType(elemCT, value)
+        }
+        fields = fields + ".r" + strconv.Itoa(i) + " = " + value
+    }
+    if len(e.tupleElems) == 0 {
+        fields = "0"
+    }
+    return "(" + ct + "){" + fields + "}"
+}
+
+// exprTempKey identifies one AST expression node within the current function.
+// The checker keys types in a similar file/line/column space; including the
+// expression kind avoids collisions at unusual nested positions.
+fn exprTempKey(cg: *CG, e: ast.Expr) -> string {
+    return cg.currentFile + ":" + cg.exprCtx + ":" + strconv.Itoa(e.line) + ":" + strconv.Itoa(e.col) + ":" + strconv.Itoa(e.kind)
+}
+
+// exprNeedsHoist reports whether an expression must be materialized as a
+// statement-level temporary. Owned values need this for ARC; scalar non-void
+// calls need it as well so nested call evaluation remains in Skink source
+// order rather than depending on C's unspecified argument/evaluation order.
+fn exprNeedsHoist(cg: *CG, e: ast.Expr) -> bool {
+    if e.kind == ast.EX_INFIX && len(e.infixLeft) == 1 && len(e.infixRight) == 1 && str.Equal(e.infixOp, "+") {
+        return typeIsString(exprType(cg, e))
+    }
+    if e.kind == ast.EX_CALL {
+        ct := checkerCType(cg, callResultType(cg, e), cg.currentFile, e.line, e.col)
+        return str.Len(ct) > 0 && !str.Equal(ct, "void")
+    }
+    if e.kind == ast.EX_STRUCT_LIT || e.kind == ast.EX_TUPLE {
+        return true
+    }
+    return false
+}
+
+// isShortCircuitExpr reports whether e is a && or || expression, which
+// must lower as control flow rather than a C operator so temporaries in the
+// right operand get correct per-branch lifetimes.
+fn isShortCircuitExpr(e: ast.Expr) -> bool {
+    return e.kind == ast.EX_INFIX && len(e.infixLeft) == 1 && len(e.infixRight) == 1 &&
+        (str.Equal(e.infixOp, "&&") || str.Equal(e.infixOp, "||"))
+}
+
+// emitBoolValue evaluates a boolean expression with explicit control flow.
+// Unlike C's && and || operators, this statement form gives the emitter a
+// precise lexical lifetime for temporaries used by each operand: conditional
+// operands are cleaned up inside the branch that actually evaluated them.
+fn emitBoolValue(cg: *CG, e: ast.Expr, dst: string) {
+    if isShortCircuitExpr(e) {
+        emitBoolValue(cg, e.infixLeft[0], dst)
+        if str.Equal(e.infixOp, "&&") {
+            line(cg, "if (" + dst + ") {")
+        } else {
+            line(cg, "if (!(" + dst + ")) {")
+        }
+        cg.ind = cg.ind + 1
+        pushScope(cg)
+        emitBoolValue(cg, e.infixRight[0], dst)
+        endScope(cg)
+        cg.ind = cg.ind - 1
+        line(cg, "}")
+        return
+    }
+    pushScope(cg)
+    value := emitStmtExpr(cg, e)
+    line(cg, dst + " = (" + value + ");")
+    endScope(cg)
+}
+
+// emitShortCircuitTemp materializes a && or || expression into a fresh int
+// temporary using emitBoolValue's control-flow lowering, returning the
+// temporary's name.
+fn emitShortCircuitTemp(cg: *CG, e: ast.Expr) -> string {
+    cg.tmp = cg.tmp + 1
+    tmp := "_skink_sc_" + strconv.Itoa(cg.tmp)
+    line(cg, "int " + tmp + " = 0;")
+    emitBoolValue(cg, e, tmp)
+    return tmp
+}
+
+// emitErrorPropTemp lowers `call()?` for multi-return callees whose final
+// value is errors.Error. The callee aggregate is hoisted normally; the error
+// path constructs the enclosing function's return shape, releases every live
+// scope, and returns. On success the non-error value or tuple is retained
+// into its own temporary because the callee aggregate is scope-released.
+fn emitErrorPropTemp(cg: *CG, e: ast.Expr) -> string {
+    if len(e.postfixTarget) != 1 || e.postfixTarget[0].kind != ast.EX_CALL {
+        exprError(cg, e, "? can only be applied to function calls")
+        return "0"
+    }
+    call := e.postfixTarget[0]
+    tupleT := callResultType(cg, call)
+    if tupleT.kind != checker.TK_TUPLE || len(tupleT.tupleTypes) < 2 {
+        exprError(cg, e, "? requires a callee returning multiple values")
+        return "0"
+    }
+    errIndex := len(tupleT.tupleTypes) - 1
+    errCT := checkerCType(cg, tupleT.tupleTypes[errIndex], cg.currentFile, e.line, e.col)
+    if !str.Equal(errCT, "errors_Error") {
+        exprError(cg, e, "? currently requires the callee error type to be errors.Error")
+        return "0"
+    }
+    resultT := exprType(cg, e)
+    resultCT := checkerCType(cg, resultT, cg.currentFile, e.line, e.col)
+    if str.Len(resultCT) == 0 || str.Equal(resultCT, "void") {
+        exprError(cg, e, "? result type is not supported by the C emitter")
+        return "0"
+    }
+    if len(cg.curRetElems) == 0 || !str.Equal(cg.curRetElems[len(cg.curRetElems) - 1], "errors_Error") {
+        exprError(cg, e, "? requires the enclosing function to return errors.Error as its last value")
+        return "0"
+    }
+
+    hoistExpressionTemps(cg, call)
+    tupleText := emitExpr(cg, call)
+    errField := tupleText + ".r" + strconv.Itoa(errIndex)
+
+    cg.tmp = cg.tmp + 1
+    out := "_skink_ep_" + strconv.Itoa(cg.tmp)
+    line(cg, resultCT + " " + out + ";")
+    line(cg, "if (" + errField + ".message.n != 0) {")
+    cg.ind = cg.ind + 1
+
+    cg.tmp = cg.tmp + 1
+    retTmp := "_skink_ret_" + strconv.Itoa(cg.tmp)
+    if len(cg.curRetElems) == 1 {
+        line(cg, "errors_Error " + retTmp + " = _skink_copy_errors_Error(" + errField + ");")
+    } else {
+        last := len(cg.curRetElems) - 1
+        line(cg, cg.curRetC + " " + retTmp + " = (" + cg.curRetC + ")" + "{" + "0" + "};")
+        line(cg, retTmp + ".r" + strconv.Itoa(last) + " = _skink_copy_errors_Error(" + errField + ");")
+    }
+    emitReleasesAboveDepth(cg, -1)
+    line(cg, "return " + retTmp + ";")
+    cg.ind = cg.ind - 1
+    line(cg, "}")
+
+    if len(tupleT.tupleTypes) == 2 {
+        value := tupleText + ".r0"
+        if ctypeOwnsMemory(resultCT) {
+            value = retainExprForType(resultCT, value)
+        }
+        line(cg, out + " = " + value + ";")
+    } else {
+        // For three or more callee results, ? itself produces a tuple of all
+        // non-error values. Copy element-by-element into that structural
+        // aggregate; the source aggregate remains independently owned and is
+        // released at its normal scope boundary.
+        for vi := 0; vi < errIndex; vi = vi + 1 {
+            elemCT := checkerCType(cg, tupleT.tupleTypes[vi], cg.currentFile, e.line, e.col)
+            value := tupleText + ".r" + strconv.Itoa(vi)
+            if ctypeOwnsMemory(elemCT) {
+                value = retainExprForType(elemCT, value)
+            }
+            line(cg, out + ".r" + strconv.Itoa(vi) + " = " + value + ";")
+        }
+    }
+    registerOwned(cg, out, resultCT)
+    return out
+}
+
+// hoistChildren applies hoistExpressionTemps to each expression in a
+// slice, in source order.
+fn hoistChildren(cg: *CG, exprs: []ast.Expr) {
+    for i := 0; i < len(exprs); i = i + 1 {
+        hoistExpressionTemps(cg, exprs[i])
+    }
+}
+
+// hoistExpressionTemps emits owned values and non-void calls as ordered
+// temporary declarations before the statement that uses them. Owned
+// temporaries are registered as owned locals and released with their lexical
+// scope. Scalar temporaries need no cleanup but preserve Skink evaluation
+// order independently of C's unspecified call/argument ordering. This
+// intentionally favors simple, obviously balanced reference counts over
+// shortest-possible lifetimes; a later pass can narrow lifetimes without
+// changing the ABI.
+fn hoistExpressionTemps(cg: *CG, e: ast.Expr) {
+    key := exprTempKey(cg, e)
+    if str.Len(cg.tempExprs[key]) > 0 {
+        return
+    }
+    if isShortCircuitExpr(e) {
+        // Emit into a local before inserting. Lowering the right-hand side can
+        // recursively insert nested expression temporaries into this same map;
+        // folding that call into the map assignment would make the mutation
+        // depend on host-compiler assignment evaluation order.
+        scTmp := emitShortCircuitTemp(cg, e)
+        cg.tempExprs[key] = scTmp
+        return
+    }
+    if e.kind == ast.EX_ERROR_PROP {
+        epTmp := emitErrorPropTemp(cg, e)
+        cg.tempExprs[key] = epTmp
+        return
+    }
+
+    if e.kind == ast.EX_PAREN {
+        hoistChildren(cg, e.inner)
+    } else if e.kind == ast.EX_PREFIX {
+        hoistChildren(cg, e.prefixRight)
+    } else if e.kind == ast.EX_INFIX {
+        hoistChildren(cg, e.infixLeft)
+        hoistChildren(cg, e.infixRight)
+    } else if e.kind == ast.EX_CALL {
+        hoistChildren(cg, e.callFunc)
+        hoistChildren(cg, e.callArgs)
+    } else if e.kind == ast.EX_FIELD {
+        hoistChildren(cg, e.fieldTarget)
+    } else if e.kind == ast.EX_STRUCT_LIT {
+        for i := 0; i < len(e.structLitFields); i = i + 1 {
+            hoistChildren(cg, e.structLitFields[i].value)
+        }
+    } else if e.kind == ast.EX_TUPLE {
+        hoistChildren(cg, e.tupleElems)
+    } else if e.kind == ast.EX_ERROR_PROP || e.kind == ast.EX_NONNULL {
+        hoistChildren(cg, e.postfixTarget)
+    }
+
+    if !exprNeedsHoist(cg, e) {
+        return
+    }
+    et := lookupExprType(cg, e)
+    if e.kind == ast.EX_CALL {
+        et = callResultType(cg, e)
+    } else if et.kind == 0 || et.kind == checker.TK_UNKNOWN {
+        et = exprType(cg, e)
+    }
+    ct := checkerCType(cg, et, cg.currentFile, e.line, e.col)
+    if str.Len(ct) == 0 || str.Equal(ct, "void") {
+        return
+    }
+    cg.tmp = cg.tmp + 1
+    tmp := "_skink_tmp_" + strconv.Itoa(cg.tmp)
+    line(cg, ct + " " + tmp + " = " + emitExpr(cg, e) + ";")
+    registerOwned(cg, tmp, ct)
+    cg.tempExprs[key] = tmp
+}
+
+// emitStmtExpr emits a statement-level expression after hoisting any owned
+// producer subexpressions into scope-managed temporaries. Recursive emission
+// inside expressions deliberately uses emitExpr directly so nested structure
+// is preserved while the pre-hoisted nodes are substituted by name.
+fn emitStmtExpr(cg: *CG, e: ast.Expr) -> string {
+    hoistExpressionTemps(cg, e)
+    return emitExpr(cg, e)
+}
+
+// emitExpr is the pure-expression lowering entry point: it returns C text
+// for one expression without emitting hoisting statements. Pre-hoisted
+// expressions are substituted by their temporary name. Every unsupported
+// expression kind is diagnosed individually — nothing falls through to a
+// default.
+fn emitExpr(cg: *CG, e: ast.Expr) -> string {
+    tmp := cg.tempExprs[exprTempKey(cg, e)]
+    if str.Len(tmp) > 0 {
+        return tmp
+    }
+    if e.kind == ast.EX_INT {
+        return emitIntLit(cg, e)
+    }
+    if e.kind == ast.EX_FLOAT {
+        if str.Len(e.strVal) == 0 {
+            return unsupportedExpr(cg, e, "float literal missing its source text")
+        }
+        return floatLitC(e.strVal)
+    }
+    if e.kind == ast.EX_STRING {
+        return emitStringLit(cg, e.strVal)
+    }
+    if e.kind == ast.EX_BOOL {
+        if e.boolVal {
+            return "1"
+        }
+        return "0"
+    }
+    if e.kind == ast.EX_NIL {
+        return "NULL"
+    }
+    if e.kind == ast.EX_IDENT {
+        return emitIdentifier(cg, e)
+    }
+    if e.kind == ast.EX_PAREN && len(e.inner) == 1 {
+        return "(" + emitExpr(cg, e.inner[0]) + ")"
+    }
+    if e.kind == ast.EX_PREFIX && len(e.prefixRight) == 1 {
+        op := e.prefixOp
+        if str.Equal(op, "<-") {
+            return capabilityErrorExpr(cg, e, "channel receive")
+        }
+        if str.Equal(op, "-") || str.Equal(op, "+") || str.Equal(op, "!") || str.Equal(op, "~") {
+            if str.Equal(op, "-") {
+                edge, isEdge := emitUnaryMinusInt(cg, e, e.prefixRight[0])
+                if isEdge {
+                    return edge
+                }
+            }
+            innerC := emitExpr(cg, e.prefixRight[0])
+            if !str.Equal(op, "!") {
+                resultT := exprType(cg, e)
+                if resultT.kind == checker.TK_BUILTIN && isNarrowIntName(resultT.name) {
+                    promote := "int32_t"
+                    if str.Equal(resultT.name, "uint8") || str.Equal(resultT.name, "uint16") || str.Equal(resultT.name, "byte") {
+                        promote = "uint32_t"
+                    }
+                    return "((" + builtinCType(resultT.name) + ")(" + op + " ((" + promote + ")(" + innerC + "))))"
+                }
+            }
+            return "(" + op + " " + innerC + ")"
+        }
+        if str.Equal(op, "&") || str.Equal(op, "*") {
+            return unsupportedExpr(cg, e, "pointer operator '" + op + "'")
+        }
+        return unsupportedExpr(cg, e, "prefix operator '" + op + "'")
+    }
+    if e.kind == ast.EX_INFIX && len(e.infixLeft) == 1 && len(e.infixRight) == 1 {
+        return emitInfix(cg, e)
+    }
+    if e.kind == ast.EX_CALL {
+        return emitCall(cg, e)
+    }
+    if e.kind == ast.EX_FIELD {
+        return emitField(cg, e)
+    }
+    if e.kind == ast.EX_STRUCT_LIT {
+        return emitStructLit(cg, e)
+    }
+    if e.kind == ast.EX_TUPLE {
+        return emitTupleExpr(cg, e)
+    }
+    if e.kind == ast.EX_ASYNC {
+        return capabilityErrorExpr(cg, e, "async")
+    }
+    if e.kind == ast.EX_AWAIT {
+        return capabilityErrorExpr(cg, e, "await")
+    }
+    if e.kind == ast.EX_INDEX {
+        return unsupportedExpr(cg, e, "indexing")
+    }
+    if e.kind == ast.EX_SLICE {
+        return unsupportedExpr(cg, e, "slicing")
+    }
+    if e.kind == ast.EX_ARRAY_LIT {
+        return unsupportedExpr(cg, e, "array/slice literals")
+    }
+    if e.kind == ast.EX_MAP_LIT {
+        return unsupportedExpr(cg, e, "map literals")
+    }
+    if e.kind == ast.EX_SET_LIT {
+        return unsupportedExpr(cg, e, "set literals")
+    }
+    if e.kind == ast.EX_FN_LIT {
+        return unsupportedExpr(cg, e, "function literals/closures")
+    }
+    if e.kind == ast.EX_IF_EXPR {
+        return unsupportedExpr(cg, e, "if expressions")
+    }
+    if e.kind == ast.EX_MATCH_EXPR {
+        return unsupportedExpr(cg, e, "match expressions")
+    }
+    if e.kind == ast.EX_MAKE {
+        if len(e.makeType) == 1 && e.makeType[0].kind == ast.TY_CHAN {
+            return capabilityErrorExpr(cg, e, "chan")
+        }
+        return unsupportedExpr(cg, e, "make")
+    }
+    if e.kind == ast.EX_SIZEOF {
+        return unsupportedExpr(cg, e, "sizeof")
+    }
+    if e.kind == ast.EX_ALIGNOF {
+        return unsupportedExpr(cg, e, "alignof")
+    }
+    if e.kind == ast.EX_RANGE {
+        return unsupportedExpr(cg, e, "range expressions outside for-in loops")
+    }
+    if e.kind == ast.EX_SPREAD {
+        return unsupportedExpr(cg, e, "spread expressions")
+    }
+    if e.kind == ast.EX_ERROR_PROP {
+        return unsupportedExpr(cg, e, "unhoisted error propagation expression")
+    }
+    if e.kind == ast.EX_NONNULL {
+        return unsupportedExpr(cg, e, "non-null assertions")
+    }
+    if e.kind == ast.EX_FROM_END {
+        return unsupportedExpr(cg, e, "from-end indexing")
+    }
+    if e.kind == ast.EX_INTERP {
+        return unsupportedExpr(cg, e, "interpolated strings")
+    }
+    return unsupportedExpr(cg, e, "expression kind " + strconv.Itoa(e.kind))
+}
+
+// === statements ===
+
+// varFragment builds the declaration text (without trailing semicolon)
+// for a single-variable declaration, inferring the type from the annotation
+// or initializer, applying zero-value initialization when there is no
+// initializer, and binding the variable's name, type, and ownership in the
+// current scope.
+fn varFragment(cg: *CG, s: ast.Stmt) -> string {
+    name := s.varName
+    if str.Len(name) == 0 && len(s.varNames) == 1 {
+        name = s.varNames[0]
+    }
+    if str.Len(name) == 0 {
+        stmtError(cg, s, "malformed variable declaration")
+        return "int32_t _error"
+    }
+    if len(s.varNames) > 1 {
+        stmtError(cg, s, "multiple-value variable declarations are not yet implemented in the C emitter")
+        return "int32_t " + name
+    }
+
+    ct := ""
+    if len(s.varType) == 1 {
+        ct = astCType(cg, s.varType[0], s.filePath, s.line, s.col)
+    } else if len(s.varValue) == 1 {
+        vt := exprType(cg, s.varValue[0])
+        ct = checkerCType(cg, vt, s.filePath, s.line, s.col)
+    } else {
+        stmtError(cg, s, "variable declaration needs a type or initializer")
+        ct = "int32_t"
+    }
+    if str.Len(ct) == 0 {
+        ct = "int32_t"
+    }
+    if str.Equal(ct, "void") {
+        stmtError(cg, s, "variable '" + name + "' cannot have void type")
+    }
+
+    out := ct + " " + name
+    if len(s.varValue) == 1 {
+        if str.Equal(ct, "errors_Error") && s.varValue[0].kind == ast.EX_NIL {
+            out = out + " = " + zeroValue(ct)
+        } else {
+            value := emitStmtExpr(cg, s.varValue[0])
+            if ctypeOwnsMemory(ct) {
+                value = retainExprForType(ct, value)
+            }
+            out = out + " = " + value
+        }
+    } else {
+        z := zeroValue(ct)
+        if str.Len(z) > 0 {
+            out = out + " = " + z
+        }
+    }
+    bindLocalType(cg, name, ct)
+    registerOwned(cg, name, ct)
+    return out
+}
+
+// emitTupleVarDecl lowers multi-name declarations. A single tuple-valued RHS
+// is kept as one owned temporary and each element is retained into its own
+// variable; multi-RHS declarations are evaluated and declared left-to-right.
+fn emitTupleVarDecl(cg: *CG, s: ast.Stmt) {
+    if len(s.varValue) == len(s.varNames) && len(s.varValue) > 1 {
+        for i := 0; i < len(s.varNames); i = i + 1 {
+            name := s.varNames[i]
+            if str.Equal(name, "_") {
+                emitStmtExpr(cg, s.varValue[i])
+                continue
+            }
+            vt := exprType(cg, s.varValue[i])
+            ct := checkerCType(cg, vt, s.filePath, s.line, s.col)
+            value := emitStmtExpr(cg, s.varValue[i])
+            if ctypeOwnsMemory(ct) {
+                value = retainExprForType(ct, value)
+            }
+            line(cg, ct + " " + name + " = " + value + ";")
+            bindLocalType(cg, name, ct)
+            registerOwned(cg, name, ct)
+        }
+        return
+    }
+    if len(s.varValue) != 1 {
+        stmtError(cg, s, "multiple-value declaration needs one tuple value or one value per name")
+        return
+    }
+    vt := exprType(cg, s.varValue[0])
+    if vt.kind != checker.TK_TUPLE || len(vt.tupleTypes) != len(s.varNames) {
+        stmtError(cg, s, "multiple-value declaration requires a tuple value with a matching element count")
+        return
+    }
+    value := emitStmtExpr(cg, s.varValue[0])
+    for i := 0; i < len(s.varNames); i = i + 1 {
+        name := s.varNames[i]
+        if str.Equal(name, "_") {
+            continue
+        }
+        ct := checkerCType(cg, vt.tupleTypes[i], s.filePath, s.line, s.col)
+        if str.Len(ct) == 0 {
+            continue
+        }
+        elem := value + ".r" + strconv.Itoa(i)
+        if ctypeOwnsMemory(ct) {
+            elem = retainExprForType(ct, elem)
+        }
+        line(cg, ct + " " + name + " = " + elem + ";")
+        bindLocalType(cg, name, ct)
+        registerOwned(cg, name, ct)
+    }
+}
+
+// emitVarDecl emits one variable declaration statement, dispatching
+// multi-name declarations to the tuple path.
+fn emitVarDecl(cg: *CG, s: ast.Stmt) {
+    if len(s.varNames) > 1 {
+        emitTupleVarDecl(cg, s)
+        return
+    }
+    line(cg, varFragment(cg, s) + ";")
+}
+
+// emitAssignValueText applies one already-evaluated value text to a target.
+// This is shared by scalar assignment and tuple destructuring so strings and
+// struct values keep exactly the same retain-before-release aliasing rules.
+fn emitAssignValueTextCT(cg: *CG, targetE: ast.Expr, value: string, op: string, valueIsNil: bool, s: ast.Stmt, forcedCT: string) {
+    target := emitStmtExpr(cg, targetE)
+    tt := exprType(cg, targetE)
+    ct := checkerCType(cg, tt, s.filePath, s.line, s.col)
+    if targetE.kind == ast.EX_IDENT {
+        localCT := lookupLocalCType(cg, targetE.ident)
+        if str.Len(localCT) > 0 {
+            ct = localCT
+        }
+    }
+    // Tuple destructuring already knows the exact element type. Prefer it
+    // over expression-position metadata because several tuple targets may
+    // share a source position in the canonical AST.
+    if str.Len(forcedCT) > 0 {
+        ct = forcedCT
+    }
+    if str.Equal(ct, "errors_Error") && str.Equal(op, "=") && valueIsNil {
+        value = zeroValue("errors_Error")
+    }
+    if str.Equal(ct, "SkinkStr") {
+        if str.Equal(op, "+=") {
+            line(cg, "skink_str_move_assign(&" + target + ",skink_str_concat(" + target + "," + value + "));")
+            return
+        }
+        if str.Equal(op, "=") {
+            line(cg, "skink_str_assign(&" + target + "," + value + ");")
+            return
+        }
+    }
+    if ctypeOwnsMemory(ct) && !str.Equal(ct, "SkinkStr") && str.Equal(op, "=") {
+        line(cg, "_skink_assign_" + ownedTypeBase(ct) + "(&" + target + "," + value + ");")
+        return
+    }
+    ok := str.Equal(op, "=") || str.Equal(op, "+=") || str.Equal(op, "-=") || str.Equal(op, "*=") ||
+        str.Equal(op, "/=") || str.Equal(op, "%=") || str.Equal(op, "&=") || str.Equal(op, "|=") ||
+        str.Equal(op, "^=") || str.Equal(op, "<<=") || str.Equal(op, ">>=")
+    if !ok {
+        stmtError(cg, s, "assignment operator '" + op + "' is not yet implemented in the C emitter")
+        return
+    }
+    line(cg, target + " " + op + " " + value + ";")
+}
+
+// emitAssignValueText is emitAssignValueTextCT without a forced type; the
+// target type is derived from the checker and local type table.
+fn emitAssignValueText(cg: *CG, targetE: ast.Expr, value: string, op: string, valueIsNil: bool, s: ast.Stmt) {
+    emitAssignValueTextCT(cg, targetE, value, op, valueIsNil, s, "")
+}
+
+// emitAssign lowers a single-target assignment statement by evaluating
+// the value once and delegating the target write to emitAssignValueText.
+fn emitAssign(cg: *CG, s: ast.Stmt) {
+    if len(s.assignTarget) != 1 || len(s.assignValue) != 1 {
+        stmtError(cg, s, "multi-target or multi-value assignment is not supported as scalar assignment")
+        return
+    }
+    targetE := s.assignTarget[0]
+    valueE := s.assignValue[0]
+    value := emitStmtExpr(cg, valueE)
+    if targetE.kind == ast.EX_IDENT && str.Equal(targetE.ident, "_") {
+        // A blank scalar assignment evaluates its RHS for effects, but writes
+        // and retains nothing. Tuple destructuring has its own blank-target
+        // handling because each element type must still be known there.
+        return
+    }
+    emitAssignValueText(cg, targetE, value, s.assignOp, valueE.kind == ast.EX_NIL, s)
+}
+
+// emitTupleAssign lowers both tuple assignment forms. Multi-RHS values are
+// copied into temporaries before any target is written, preserving swap
+// semantics such as a,b = b,a. A single tuple call is destructured from one
+// owned aggregate temporary.
+fn emitTupleAssign(cg: *CG, s: ast.Stmt) {
+    if !str.Equal(s.assignOp, "=") {
+        stmtError(cg, s, "tuple assignment requires the plain '=' operator")
+        return
+    }
+    n := len(s.tupleTargets)
+    if n == 0 {
+        stmtError(cg, s, "malformed tuple assignment")
+        return
+    }
+    if len(s.assignValue) == n && n > 1 {
+        tempNames := []string{}
+        tempCTs := []string{}
+        for i := 0; i < n; i = i + 1 {
+            vt := exprType(cg, s.assignValue[i])
+            ct := checkerCType(cg, vt, s.filePath, s.line, s.col)
+            value := emitStmtExpr(cg, s.assignValue[i])
+            if ctypeOwnsMemory(ct) {
+                value = retainExprForType(ct, value)
+            }
+            cg.tmp = cg.tmp + 1
+            tmp := "_skink_ta_" + strconv.Itoa(cg.tmp)
+            line(cg, ct + " " + tmp + " = " + value + ";")
+            registerOwned(cg, tmp, ct)
+            tempNames = append(tempNames, tmp)
+            tempCTs = append(tempCTs, ct)
+        }
+        for i := 0; i < n; i = i + 1 {
+            if s.tupleTargets[i].kind == ast.EX_IDENT && str.Equal(s.tupleTargets[i].ident, "_") {
+                continue
+            }
+            emitAssignValueTextCT(cg, s.tupleTargets[i], tempNames[i], "=", false, s, tempCTs[i])
+        }
+        return
+    }
+    if len(s.assignValue) != 1 {
+        stmtError(cg, s, "tuple assignment needs one tuple value or one value per target")
+        return
+    }
+    vt := exprType(cg, s.assignValue[0])
+    if vt.kind != checker.TK_TUPLE || len(vt.tupleTypes) != n {
+        stmtError(cg, s, "tuple assignment requires a tuple value with a matching element count")
+        return
+    }
+    value := emitStmtExpr(cg, s.assignValue[0])
+    for i := 0; i < n; i = i + 1 {
+        if s.tupleTargets[i].kind == ast.EX_IDENT && str.Equal(s.tupleTargets[i].ident, "_") {
+            continue
+        }
+        elemCT := checkerCType(cg, vt.tupleTypes[i], s.filePath, s.line, s.col)
+        emitAssignValueTextCT(cg, s.tupleTargets[i], value + ".r" + strconv.Itoa(i), "=", false, s, elemCT)
+    }
+}
+
+// emitStmtList emits a sequence of statements in order.
+fn emitStmtList(cg: *CG, stmts: []ast.Stmt) {
+    for i := 0; i < len(stmts); i = i + 1 {
+        emitStmt(cg, stmts[i])
+    }
+}
+
+// emitIf lowers if/else, wrapping the whole statement in a block when an
+// init clause is present so the init variable's scope matches Skink's
+// if-statement scoping. Each arm is its own ownership scope.
+fn emitIf(cg: *CG, s: ast.Stmt) {
+    wrapped := len(s.ifInit) == 1
+    if wrapped {
+        line(cg, "{")
+        cg.ind = cg.ind + 1
+        pushScope(cg)
+        emitStmt(cg, s.ifInit[0])
+    }
+    if len(s.cond) != 1 {
+        stmtError(cg, s, "if statement without a condition")
+    } else {
+        line(cg, "if (" + emitStmtExpr(cg, s.cond[0]) + ") {")
+    }
+    cg.ind = cg.ind + 1
+    pushScope(cg)
+    emitStmtList(cg, s.thenBody)
+    endScope(cg)
+    cg.ind = cg.ind - 1
+    if len(s.elseBody) == 0 {
+        line(cg, "}")
+    } else {
+        line(cg, "} else {")
+        cg.ind = cg.ind + 1
+        pushScope(cg)
+        emitStmtList(cg, s.elseBody)
+        endScope(cg)
+        cg.ind = cg.ind - 1
+        line(cg, "}")
+    }
+    if wrapped {
+        endScope(cg)
+        cg.ind = cg.ind - 1
+        line(cg, "}")
+    }
+}
+
+// emitFor lowers a C-style for loop. The loop is emitted as an infinite
+// loop with explicit condition, body, and post positions inside an outer
+// init block: owned temporaries in the condition and post expressions must
+// be created and released once per iteration, which a C for-header cannot
+// express.
+fn emitFor(cg: *CG, s: ast.Stmt) {
+    if str.Len(s.forIterVar) > 0 || len(s.forIterExpr) == 1 {
+        stmtError(cg, s, "for-in loops are not yet implemented in the C emitter")
+        return
+    }
+
+    // Use an explicit outer block for the init clause, then lower the loop as
+    // an infinite loop with explicit condition/post positions. This is more
+    // verbose than a C for-header, but it is required for correct ARC: owned
+    // values produced by the condition or post expression must be created and
+    // released once per iteration rather than hoisted out of the loop.
+    loopDepth := cg.scopeDepth
+    pushScope(cg)
+    line(cg, "{")
+    cg.ind = cg.ind + 1
+
+    if len(s.forInit) == 1 {
+        init := s.forInit[0]
+        if init.kind == ast.ST_VAR || init.kind == ast.ST_VARDECL || init.kind == ast.ST_ASSIGN {
+            emitStmt(cg, init)
+        } else {
+            stmtError(cg, init, "only variable declarations and assignments are supported as for-loop initializers")
+        }
+    }
+
+    // Break leaves the init scope as well as the iteration body. Continue
+    // leaves only the iteration body and therefore keeps the init scope alive.
+    contLabel := pushLoop(cg, loopDepth, cg.scopeDepth)
+    line(cg, "for (;;) {")
+    cg.ind = cg.ind + 1
+
+    if len(s.cond) == 1 {
+        emitLoopCondition(cg, s.cond[0], false)
+    }
+
+    pushScope(cg)
+    emitStmtList(cg, s.thenBody)
+    endScope(cg)
+
+    emitContinueLabel(cg, contLabel)
+    if len(s.forPost) == 1 {
+        post := s.forPost[0]
+        if post.kind == ast.ST_ASSIGN {
+            pushScope(cg)
+            emitStmt(cg, post)
+            endScope(cg)
+        } else {
+            stmtError(cg, post, "only assignments are supported as for-loop post statements")
+        }
+    }
+
+    cg.ind = cg.ind - 1
+    line(cg, "}")
+
+    endScope(cg)
+    cg.ind = cg.ind - 1
+    line(cg, "}")
+    popLoop(cg)
+}
+
+// emitSwitchGeneral lowers all supported switch forms as an ordered
+// if-chain inside a nominal C switch(1). The outer switch is intentionally
+// not a pattern-matching mechanism: it is a break target. This preserves
+// Skink's control-flow semantics because break exits the switch while
+// continue still belongs to an enclosing loop (C switch does not capture
+// continue). Subject expressions are evaluated once into a temporary.
+fn emitSwitchGeneral(cg: *CG, s: ast.Stmt) {
+    hasSubject := len(s.cond) == 1
+    subjTmp := ""
+    var subjType checker.TType
+    if hasSubject {
+        subjType = exprType(cg, s.cond[0])
+        ct := checkerCType(cg, subjType, s.filePath, s.line, s.col)
+        if str.Len(ct) == 0 {
+            return
+        }
+        if !typeIsString(subjType) && !typeIsScalar(cg, subjType) {
+            stmtError(cg, s, "switch subject type '" + typeName(subjType) + "' is not yet implemented in the C emitter")
+            return
+        }
+        cg.tmp = cg.tmp + 1
+        subjTmp = "_skink_sw_" + strconv.Itoa(cg.tmp)
+        line(cg, ct + " " + subjTmp + " = " + emitStmtExpr(cg, s.cond[0]) + ";")
+    }
+
+    cg.switchDepth = append(cg.switchDepth, cg.scopeDepth)
+    line(cg, "switch (1) {")
+    line(cg, "case 1:")
+    cg.ind = cg.ind + 1
+
+    for pass := 0; pass < 2; pass = pass + 1 {
+        for i := 0; i < len(s.selectCases); i = i + 1 {
+            c := s.selectCases[i]
+            if pass == 0 && c.isDefault {
+                continue
+            }
+            if pass == 1 && !c.isDefault {
+                continue
+            }
+            if c.isDefault {
+                line(cg, "{")
+            } else {
+                if len(c.cond) != 1 {
+                    stmtError(cg, s, "switch case without a value")
+                    continue
+                }
+                cv := emitStmtExpr(cg, c.cond[0])
+                cmp := ""
+                if hasSubject {
+                    if typeIsString(subjType) {
+                        cmp = "skink_str_eq(" + subjTmp + "," + cv + ")"
+                    } else {
+                        cmp = "(" + subjTmp + " == " + cv + ")"
+                    }
+                } else {
+                    ct := exprType(cg, c.cond[0])
+                    if !typeIsBool(ct) {
+                        exprError(cg, c.cond[0], "subjectless switch case must have bool type")
+                        continue
+                    }
+                    cmp = cv
+                }
+                line(cg, "if (" + cmp + ") {")
+            }
+            cg.ind = cg.ind + 1
+            pushScope(cg)
+            emitStmtList(cg, c.body)
+            endScope(cg)
+            line(cg, "break;")
+            cg.ind = cg.ind - 1
+            line(cg, "}")
+        }
+    }
+
+    line(cg, "break;")
+    cg.ind = cg.ind - 1
+    line(cg, "}")
+    cg.switchDepth = cg.switchDepth[:len(cg.switchDepth) - 1]
+}
+
+// emitStmt lowers one statement, dispatching on its kind. Return handling
+// copies return values into a temporary before releasing every live scope,
+// so the returned value survives scope-exit cleanup. Break and continue
+// release owned variables down to their target loop/switch boundary before
+// transferring control.
+fn emitStmt(cg: *CG, s: ast.Stmt) {
+    if s.kind == ast.ST_VAR || s.kind == ast.ST_VARDECL {
+        emitVarDecl(cg, s)
+        return
+    }
+    if s.kind == ast.ST_ASSIGN {
+        emitAssign(cg, s)
+        return
+    }
+    if s.kind == ast.ST_RETURN {
+        if len(s.returnValues) == 0 {
+            emitReleasesAboveDepth(cg, -1)
+            line(cg, "return;")
+        } else if len(s.returnValues) == 1 {
+            value := emitStmtExpr(cg, s.returnValues[0])
+            if str.Equal(cg.curRetC, "errors_Error") && s.returnValues[0].kind == ast.EX_NIL {
+                value = zeroValue("errors_Error")
+            }
+            cg.tmp = cg.tmp + 1
+            retTmp := "_skink_ret_" + strconv.Itoa(cg.tmp)
+            if ctypeOwnsMemory(cg.curRetC) {
+                value = retainExprForType(cg.curRetC, value)
+            }
+            line(cg, cg.curRetC + " " + retTmp + " = " + value + ";")
+            emitReleasesAboveDepth(cg, -1)
+            line(cg, "return " + retTmp + ";")
+        } else {
+            if len(s.returnValues) != len(cg.curRetElems) || len(cg.curRetElems) < 2 {
+                stmtError(cg, s, "return value count does not match the function's multi-return signature")
+                return
+            }
+            fields := ""
+            for ri := 0; ri < len(s.returnValues); ri = ri + 1 {
+                if ri > 0 {
+                    fields = fields + ", "
+                }
+                value := emitStmtExpr(cg, s.returnValues[ri])
+                elemCT := cg.curRetElems[ri]
+                if ctypeOwnsMemory(elemCT) {
+                    value = retainExprForType(elemCT, value)
+                }
+                fields = fields + ".r" + strconv.Itoa(ri) + " = " + value
+            }
+            cg.tmp = cg.tmp + 1
+            retTmp := "_skink_ret_" + strconv.Itoa(cg.tmp)
+            line(cg, cg.curRetC + " " + retTmp + " = (" + cg.curRetC + "){" + fields + "};")
+            emitReleasesAboveDepth(cg, -1)
+            line(cg, "return " + retTmp + ";")
+        }
+        return
+    }
+    if s.kind == ast.ST_EXPR && len(s.expr) == 1 {
+        line(cg, emitStmtExpr(cg, s.expr[0]) + ";")
+        return
+    }
+    if s.kind == ast.ST_IF {
+        emitIf(cg, s)
+        return
+    }
+    if s.kind == ast.ST_FOR {
+        emitFor(cg, s)
+        return
+    }
+    if s.kind == ast.ST_WHILE {
+        if len(s.cond) != 1 {
+            stmtError(cg, s, "while statement without a condition")
+            return
+        }
+        loopDepth := cg.scopeDepth
+        contLabel := pushLoop(cg, loopDepth, loopDepth)
+        line(cg, "for (;;) {")
+        cg.ind = cg.ind + 1
+        emitLoopCondition(cg, s.cond[0], false)
+        pushScope(cg)
+        emitStmtList(cg, s.thenBody)
+        endScope(cg)
+        emitContinueLabel(cg, contLabel)
+        cg.ind = cg.ind - 1
+        line(cg, "}")
+        popLoop(cg)
+        return
+    }
+    if s.kind == ast.ST_BLOCK {
+        line(cg, "{")
+        cg.ind = cg.ind + 1
+        pushScope(cg)
+        emitStmtList(cg, s.thenBody)
+        endScope(cg)
+        cg.ind = cg.ind - 1
+        line(cg, "}")
+        return
+    }
+    if s.kind == ast.ST_BREAK {
+        // Break targets the nearest enclosing loop or switch. The two C
+        // constructs have different ownership boundaries, so keep whichever
+        // baseline is lexically deeper rather than always treating break as a
+        // loop exit.
+        keep := -1
+        haveTarget := false
+        if len(cg.loopBreakDepth) > 0 {
+            keep = cg.loopBreakDepth[len(cg.loopBreakDepth) - 1]
+            haveTarget = true
+        }
+        if len(cg.switchDepth) > 0 {
+            sw := cg.switchDepth[len(cg.switchDepth) - 1]
+            if !haveTarget || sw > keep {
+                keep = sw
+                haveTarget = true
+            }
+        }
+        if haveTarget {
+            emitReleasesAboveDepth(cg, keep)
+        }
+        line(cg, "break;")
+        return
+    }
+    if s.kind == ast.ST_CONTINUE {
+        if len(cg.loopContDepth) > 0 {
+            keep := cg.loopContDepth[len(cg.loopContDepth) - 1]
+            emitReleasesAboveDepth(cg, keep)
+            label := cg.loopContLabel[len(cg.loopContLabel) - 1]
+            line(cg, "goto " + label + ";")
+        } else {
+            line(cg, "continue;")
+        }
+        return
+    }
+    if s.kind == ast.ST_SPAWN {
+        capabilityErrorStmt(cg, s, "spawn")
+        return
+    }
+    if s.kind == ast.ST_SELECT {
+        capabilityErrorStmt(cg, s, "select")
+        return
+    }
+    if s.kind == ast.ST_DEFER {
+        stmtError(cg, s, "defer is not yet implemented in the C emitter")
+        return
+    }
+    if s.kind == ast.ST_MATCH {
+        stmtError(cg, s, "match statements are not yet implemented in the C emitter")
+        return
+    }
+    if s.kind == ast.ST_SWITCH {
+        emitSwitchGeneral(cg, s)
+        return
+    }
+    if s.kind == ast.ST_UNTIL {
+        if len(s.cond) != 1 {
+            stmtError(cg, s, "until statement without a condition")
+            return
+        }
+        loopDepth := cg.scopeDepth
+        contLabel := pushLoop(cg, loopDepth, loopDepth)
+        line(cg, "for (;;) {")
+        cg.ind = cg.ind + 1
+        emitLoopCondition(cg, s.cond[0], true)
+        pushScope(cg)
+        emitStmtList(cg, s.thenBody)
+        endScope(cg)
+        emitContinueLabel(cg, contLabel)
+        cg.ind = cg.ind - 1
+        line(cg, "}")
+        popLoop(cg)
+        return
+    }
+    if s.kind == ast.ST_TUPLEASSIGN {
+        emitTupleAssign(cg, s)
+        return
+    }
+    stmtError(cg, s, "statement kind " + strconv.Itoa(s.kind) + " is not yet implemented in the C emitter")
+}
+
+// === declarations ===
+
+// validateFunction rejects function shapes outside the tracer subset
+// (generics, monomorphized instantiations, receiver-clause methods) during
+// the registration pass, before any emission depends on them.
+fn validateFunction(cg: *CG, st: ast.Stmt) {
+    d := st.decl
+    if len(d.fnGenerics) > 0 || str.Len(d.monoKey) > 0 {
+        posError(cg, st.filePath, st.line, st.col, "generic functions and monomorphized instantiations are not yet implemented in the C emitter")
+    }
+    if len(d.fnReceiver) > 0 {
+        posError(cg, st.filePath, st.line, st.col, "receiver-clause methods are not yet implemented in the C emitter")
+    }
+    if !d.fnHasBody && !d.fnIsExtern {
+        // A bodyless declaration is not an empty implementation. Emitting a
+        // definition would create a function that falls off the end, so the
+        // backend requires either a real block or an explicit extern.
+        posError(cg, st.filePath, st.line, st.col, "function '" + d.fnName + "' has no body; use an empty block or declare it extern")
+    }
+}
+
+// registerTupleShapeForDecl pre-registers a function's structural multi-return
+// type. Registration must happen after all user types are known but before
+// type/prototype emission, because the tuple typedef itself is part of the C
+// prelude.
+fn registerTupleShapeForDecl(cg: *CG, d: ast.Decl, file: string, lineNo: int, col: int) {
+    if len(d.fnRetTypes) > 1 {
+        tupleCTypeFromAST(cg, d.fnRetTypes, file, lineNo, col)
+    }
+}
+
+// scanTupleShapesInExpr pre-registers structural tuple types appearing in
+// expression positions. Function multi-return shapes are registered directly
+// from declarations, but standalone tuple expressions such as t := (1, 2)
+// still need their C aggregate type to exist in the prelude. Registration is
+// output-free; unsupported expression kinds are still rejected later by the
+// normal emitter.
+fn scanTupleShapesInExpr(cg: *CG, e: ast.Expr) {
+    if e.kind == ast.EX_TUPLE || e.kind == ast.EX_ERROR_PROP {
+        tt := lookupExprType(cg, e)
+        if tt.kind == checker.TK_TUPLE {
+            tupleCTypeFromChecker(cg, tt, cg.currentFile, e.line, e.col)
+        }
+    }
+    scanTupleShapesInExprs(cg, e.prefixRight)
+    scanTupleShapesInExprs(cg, e.infixLeft)
+    scanTupleShapesInExprs(cg, e.infixRight)
+    scanTupleShapesInExprs(cg, e.callFunc)
+    scanTupleShapesInExprs(cg, e.callArgs)
+    scanTupleShapesInExprs(cg, e.indexTarget)
+    scanTupleShapesInExprs(cg, e.indexExpr)
+    scanTupleShapesInExprs(cg, e.fieldTarget)
+    scanTupleShapesInExprs(cg, e.arrayElems)
+    scanTupleShapesInExprs(cg, e.mapKeys)
+    scanTupleShapesInExprs(cg, e.mapVals)
+    scanTupleShapesInExprs(cg, e.setElems)
+    for i := 0; i < len(e.structLitFields); i = i + 1 {
+        scanTupleShapesInExprs(cg, e.structLitFields[i].value)
+    }
+    scanTupleShapesInExprs(cg, e.inner)
+    scanTupleShapesInExprs(cg, e.sliceTarget)
+    scanTupleShapesInExprs(cg, e.sliceLow)
+    scanTupleShapesInExprs(cg, e.sliceHigh)
+    scanTupleShapesInStmts(cg, e.fnLitBody)
+    scanTupleShapesInExprs(cg, e.ifCond)
+    scanTupleShapesInExprs(cg, e.ifThen)
+    scanTupleShapesInExprs(cg, e.ifElse)
+    scanTupleShapesInExprs(cg, e.matchExprSubject)
+    for i := 0; i < len(e.matchExprArms); i = i + 1 {
+        scanTupleShapesInExprs(cg, e.matchExprArms[i].guard)
+        scanTupleShapesInStmts(cg, e.matchExprArms[i].body)
+    }
+    scanTupleShapesInExprs(cg, e.makeSize)
+    scanTupleShapesInExprs(cg, e.rangeLow)
+    scanTupleShapesInExprs(cg, e.rangeHigh)
+    scanTupleShapesInExprs(cg, e.spreadExpr)
+    scanTupleShapesInExprs(cg, e.postfixTarget)
+    scanTupleShapesInExprs(cg, e.awaitExpr)
+    scanTupleShapesInExprs(cg, e.tupleElems)
+    for i := 0; i < len(e.interpParts); i = i + 1 {
+        scanTupleShapesInExprs(cg, e.interpParts[i].expr)
+    }
+}
+
+// scanTupleShapesInExprs applies scanTupleShapesInExpr to a slice.
+fn scanTupleShapesInExprs(cg: *CG, exprs: []ast.Expr) {
+    for i := 0; i < len(exprs); i = i + 1 {
+        scanTupleShapesInExpr(cg, exprs[i])
+    }
+}
+
+// scanTupleShapesInStmt recursively scans every expression position of one
+// statement for tuple shapes needing pre-registration.
+fn scanTupleShapesInStmt(cg: *CG, s: ast.Stmt) {
+    scanTupleShapesInExprs(cg, s.varValue)
+    scanTupleShapesInExprs(cg, s.assignTarget)
+    scanTupleShapesInExprs(cg, s.assignValue)
+    scanTupleShapesInExprs(cg, s.tupleTargets)
+    scanTupleShapesInExprs(cg, s.returnValues)
+    scanTupleShapesInExprs(cg, s.cond)
+    scanTupleShapesInStmts(cg, s.thenBody)
+    scanTupleShapesInStmts(cg, s.elseBody)
+    scanTupleShapesInStmts(cg, s.ifInit)
+    scanTupleShapesInStmts(cg, s.forInit)
+    scanTupleShapesInStmts(cg, s.forPost)
+    scanTupleShapesInExprs(cg, s.forIterExpr)
+    scanTupleShapesInExprs(cg, s.matchSubject)
+    for i := 0; i < len(s.matchArms); i = i + 1 {
+        scanTupleShapesInExprs(cg, s.matchArms[i].guard)
+        scanTupleShapesInStmts(cg, s.matchArms[i].body)
+    }
+    scanTupleShapesInStmts(cg, s.deferStmt)
+    scanTupleShapesInExprs(cg, s.expr)
+    scanTupleShapesInExprs(cg, s.spawnCall)
+    for i := 0; i < len(s.selectCases); i = i + 1 {
+        scanTupleShapesInExprs(cg, s.selectCases[i].cond)
+        scanTupleShapesInStmts(cg, s.selectCases[i].body)
+    }
+}
+
+// scanTupleShapesInStmts applies scanTupleShapesInStmt to a slice.
+fn scanTupleShapesInStmts(cg: *CG, stmts: []ast.Stmt) {
+    for i := 0; i < len(stmts); i = i + 1 {
+        scanTupleShapesInStmt(cg, stmts[i])
+    }
+}
+
+// methodSelfTypeMatches reports whether the first parameter of a struct
+// method is the receiver type T or *T for the struct that lexically contains
+// the method. Skink methods use an explicit self parameter rather than a
+// separate receiver clause.
+fn methodSelfTypeMatches(owner: string, t: ast.Type) -> bool {
+    if t.kind == ast.TY_NAMED {
+        return str.Equal(unqual(t.name), unqual(owner))
+    }
+    if t.kind == ast.TY_POINTER && len(t.elem) == 1 && t.elem[0].kind == ast.TY_NAMED {
+        return str.Equal(unqual(t.elem[0].name), unqual(owner))
+    }
+    return false
+}
+
+// validateMethod keeps the initial method implementation deliberately small:
+// ordinary non-generic instance methods. Static methods, generic methods,
+// and extern methods remain diagnostics.
+fn validateMethod(cg: *CG, owner: string, m: ast.Decl, st: ast.Stmt) {
+    if len(m.fnGenerics) > 0 || str.Len(m.monoKey) > 0 {
+        posError(cg, st.filePath, st.line, st.col, "generic methods are not yet implemented in the C emitter")
+    }
+    if m.fnIsExtern {
+        posError(cg, st.filePath, st.line, st.col, "extern methods are not supported in the C emitter")
+    }
+    if !m.fnHasBody && !m.fnIsExtern {
+        posError(cg, st.filePath, st.line, st.col, "method '" + m.fnName + "' has no body; use an empty block or a top-level extern function")
+    }
+    if len(m.fnParams) == 0 || len(m.fnParams[0].typ) != 1 || !methodSelfTypeMatches(owner, m.fnParams[0].typ[0]) {
+        posError(cg, st.filePath, st.line, st.col, "static method '" + m.fnName + "' is not yet implemented; instance methods require an explicit self receiver of type " + unqual(owner) + " or *" + unqual(owner))
+    }
+}
+
+// qualifiedMethodDecl returns a copy of a method declaration whose name is
+// qualified with its owning struct, so methods share the prototype/body
+// emission paths with ordinary functions.
+fn qualifiedMethodDecl(owner: string, m: ast.Decl) -> ast.Decl {
+    md := m
+    md.fnName = owner + "." + m.fnName
+    return md
+}
+
+// isRuntimeExternName reports whether a skink_* extern is already declared
+// by skink_rt.h.  Only these known ABI entry points are omitted from the
+// generated prototypes; user externs that merely use the skink_ prefix still
+// receive normal prototypes.
+fn isRuntimeExternName(name: string) -> bool {
+    return str.Equal(name, "skink_str_lit") || str.Equal(name, "skink_str_lit_pgm") ||
+        str.Equal(name, "skink_str_concat") || str.Equal(name, "skink_str_len") ||
+        str.Equal(name, "skink_itoa") || str.Equal(name, "skink_itoa64") ||
+        str.Equal(name, "skink_str_eq") || str.Equal(name, "skink_str_sub") ||
+        str.Equal(name, "skink_str_char") || str.Equal(name, "skink_str_char_at") ||
+        str.Equal(name, "skink_str_retain") || str.Equal(name, "skink_str_release") ||
+        str.Equal(name, "skink_str_assign") || str.Equal(name, "skink_str_move_assign") ||
+        str.Equal(name, "skink_print_str") || str.Equal(name, "skink_print_i32") ||
+        str.Equal(name, "skink_print_bool") || str.Equal(name, "skink_print_i64") ||
+        str.Equal(name, "skink_print_u32") || str.Equal(name, "skink_print_u64") ||
+        str.Equal(name, "skink_print_nl") || str.Equal(name, "skink_rc_alloc") ||
+        str.Equal(name, "skink_rc_free") || str.Equal(name, "skink_rc_retain") ||
+        str.Equal(name, "skink_rc_release") || str.Equal(name, "skink_rc_live") ||
+        str.Equal(name, "skink_panic") ||
+        str.Equal(name, "skink_panic_cstr") || str.Equal(name, "skink_board_init") ||
+        str.Equal(name, "skink_delay_ms") || str.Equal(name, "skink_delay_us") ||
+        str.Equal(name, "skink_millis") || str.Equal(name, "skink_micros") ||
+        str.Equal(name, "skink_pin_mode") || str.Equal(name, "skink_pin_write") ||
+        str.Equal(name, "skink_pin_read") || str.Equal(name, "skink_uart_init") ||
+        str.Equal(name, "skink_uart_write_byte") || str.Equal(name, "skink_uart_read_byte") ||
+        str.Equal(name, "skink_uart_available") || str.Equal(name, "skink_out_byte") ||
+        str.Equal(name, "skink_platform_alloc") || str.Equal(name, "skink_platform_free") ||
+        str.Equal(name, "skink_platform_halt")
+}
+
+// emitPrototype emits one function prototype into the prelude. Runtime
+// ABI externs already declared by skink_rt.h are omitted to avoid
+// conflicting type spellings.
+fn emitPrototype(cg: *CG, d: ast.Decl, file: string, lineNo: int, col: int, isExtern: bool) {
+    ret := "void"
+    if len(d.fnRetTypes) == 1 {
+        ret = astCType(cg, d.fnRetTypes[0], file, lineNo, col)
+    } else if len(d.fnRetTypes) > 1 {
+        ret = tupleCTypeFromAST(cg, d.fnRetTypes, file, lineNo, col)
+    }
+    if str.Len(ret) == 0 {
+        ret = "void"
+    }
+    cname := ""
+    if isExtern {
+        cname = cExternName(d.fnName)
+    } else {
+        cname = cFunctionName(d.fnName, cg.entryName)
+    }
+    proto := ret + " " + cname + "("
+    if len(d.fnParams) == 0 {
+        proto = proto + "void"
+    }
+    for i := 0; i < len(d.fnParams); i = i + 1 {
+        if i > 0 {
+            proto = proto + ", "
+        }
+        pt := astCType(cg, d.fnParams[i].typ[0], file, lineNo, col)
+        if str.Len(pt) == 0 {
+            pt = "int32_t"
+        }
+        proto = proto + pt
+    }
+    proto = proto + ");\n"
+    // Runtime ABI externs are already declared by skink_rt.h.  Repeating
+    // them can create conflicting prototypes when the runtime deliberately
+    // uses unsigned fixed-width types for board hooks.
+    if !isExtern || !isRuntimeExternName(cname) {
+        wp(cg, proto)
+    }
+}
+
+// emitFunction emits a complete function definition. Owned parameters are
+// retained once at entry (the callee becomes a co-owner under the ARC ABI),
+// and the parameter scope is closed with endScope so falling off the end of
+// a void function still releases parameter references.
+fn emitFunction(cg: *CG, st: ast.Stmt) {
+    d := st.decl
+    if len(d.fnGenerics) > 0 || len(d.fnReceiver) > 0 || str.Len(d.monoKey) > 0 {
+        return // validation already emitted a hard diagnostic
+    }
+    ret := "void"
+    if len(d.fnRetTypes) == 1 {
+        ret = astCType(cg, d.fnRetTypes[0], st.filePath, st.line, st.col)
+    } else if len(d.fnRetTypes) > 1 {
+        ret = tupleCTypeFromAST(cg, d.fnRetTypes, st.filePath, st.line, st.col)
+    }
+    if str.Len(ret) == 0 {
+        ret = "void"
+    }
+    retElems := []string{}
+    for ri := 0; ri < len(d.fnRetTypes); ri = ri + 1 {
+        retElems = append(retElems, astCType(cg, d.fnRetTypes[ri], st.filePath, st.line, st.col))
+    }
+    cname := cFunctionName(d.fnName, cg.entryName)
+    wb(cg, ret + " " + cname + "(")
+    if len(d.fnParams) == 0 {
+        wb(cg, "void")
+    }
+    pushScope(cg)
+    for i := 0; i < len(d.fnParams); i = i + 1 {
+        if i > 0 {
+            wb(cg, ", ")
+        }
+        p := d.fnParams[i]
+        pt := astCType(cg, p.typ[0], st.filePath, st.line, st.col)
+        if str.Len(pt) == 0 {
+            pt = "int32_t"
+        }
+        wb(cg, pt + " " + p.name)
+        bindLocalType(cg, p.name, pt)
+        registerOwned(cg, p.name, pt)
+    }
+    wb(cg, ") {\n")
+    oldInd := cg.ind
+    oldRet := cg.curRetC
+    oldRetElems := cg.curRetElems
+    cg.curRetC = ret
+    cg.curRetElems = retElems
+    cg.ind = 1
+    for i := 0; i < len(d.fnParams); i = i + 1 {
+        p := d.fnParams[i]
+        pt := astCType(cg, p.typ[0], st.filePath, st.line, st.col)
+        if ctypeOwnsMemory(pt) {
+            line(cg, p.name + " = " + retainExprForType(pt, p.name) + ";")
+        }
+    }
+    emitStmtList(cg, d.fnBody)
+    endScope(cg)
+    cg.ind = oldInd
+    cg.curRetC = oldRet
+    cg.curRetElems = oldRetElems
+    wb(cg, "}\n\n")
+}
+
+// emitStructDef emits one struct definition plus its ownership helpers.
+// Generic structs are outside the tracer subset.
+fn emitStructDef(cg: *CG, st: ast.Stmt) {
+    d := st.decl
+    name := sanitize(d.structName)
+    if len(d.structGenerics) > 0 || str.Len(d.monoKey) > 0 {
+        posError(cg, st.filePath, st.line, st.col, "generic structs are not yet implemented in the C emitter")
+        return
+    }
+    wp(cg, "struct " + name + " {\n")
+    if len(d.structFields) == 0 {
+        // ISO C99 has no zero-member struct type.  Preserve Skink's empty
+        // struct with one private dummy byte so empty values remain valid,
+        // warning-free C and never become user-visible fields.
+        wp(cg, "    uint8_t _skink_empty;\n")
+    }
+    for i := 0; i < len(d.structFields); i = i + 1 {
+        f := d.structFields[i]
+        if len(f.typ) != 1 {
+            // The parser normally guarantees exactly one field type. Treat a
+            // malformed internal AST as a diagnostic rather than indexing
+            // f.typ[0] and turning a compiler bug into a panic.
+            posError(cg, st.filePath, st.line, st.col, "struct field '" + f.name + "' in '" + d.structName + "' has a malformed type")
+            continue
+        }
+        ft := astCType(cg, f.typ[0], st.filePath, st.line, st.col)
+        if str.Len(ft) == 0 {
+            ft = "int32_t"
+        }
+        wp(cg, "    " + ft + " " + f.name + ";\n")
+    }
+    wp(cg, "};\n\n")
+    emitStructOwnershipHelpers(cg, "struct " + name, d, st)
+}
+
+// emitStructOwnershipHelpers emits deep-retain, deep-release, copy, and
+// assignment helpers for a struct. The helpers are generated even when all
+// fields are scalar; this keeps ownership emission type-driven and simple,
+// while the C compiler can discard empty unused helpers.
+fn emitStructOwnershipHelpers(cg: *CG, ct: string, d: ast.Decl, st: ast.Stmt) {
+    base := ownedTypeBase(ct)
+
+    wp(cg, "static inline void _skink_retain_" + base + "(" + ct + " *v) {\n")
+    wp(cg, "    (void)v;\n")
+    for i := 0; i < len(d.structFields); i = i + 1 {
+        f := d.structFields[i]
+        if len(f.typ) != 1 {
+            continue
+        }
+        ft := astCType(cg, f.typ[0], st.filePath, st.line, st.col)
+        if str.Equal(ft, "SkinkStr") {
+            wp(cg, "    skink_str_retain(v->" + f.name + ");\n")
+        } else if ctypeOwnsMemory(ft) && !str.Equal(ft, "SkinkStr") {
+            wp(cg, "    _skink_retain_" + ownedTypeBase(ft) + "(&v->" + f.name + ");\n")
+        }
+    }
+    wp(cg, "}\n\n")
+
+    wp(cg, "static inline void _skink_release_" + base + "(" + ct + " *v) {\n")
+    wp(cg, "    (void)v;\n")
+    for i := len(d.structFields) - 1; i >= 0; i = i - 1 {
+        f := d.structFields[i]
+        if len(f.typ) != 1 {
+            continue
+        }
+        ft := astCType(cg, f.typ[0], st.filePath, st.line, st.col)
+        if str.Equal(ft, "SkinkStr") {
+            wp(cg, "    skink_str_release(v->" + f.name + ");\n")
+        } else if ctypeOwnsMemory(ft) && !str.Equal(ft, "SkinkStr") {
+            wp(cg, "    _skink_release_" + ownedTypeBase(ft) + "(&v->" + f.name + ");\n")
+        }
+    }
+    wp(cg, "}\n\n")
+
+    wp(cg, "static inline " + ct + " _skink_copy_" + base + "(" + ct + " src) {\n")
+    wp(cg, "    _skink_retain_" + base + "(&src);\n")
+    wp(cg, "    return src;\n")
+    wp(cg, "}\n\n")
+
+    wp(cg, "static inline " + ct + " _skink_assign_" + base + "(" + ct + " *dst, " + ct + " src) {\n")
+    wp(cg, "    _skink_retain_" + base + "(&src);\n")
+    wp(cg, "    _skink_release_" + base + "(dst);\n")
+    wp(cg, "    *dst = src;\n")
+    wp(cg, "    return src;\n")
+    wp(cg, "}\n\n")
+}
+
+// emitTupleDefs emits structural multi-return aggregates and their ownership
+// helpers. Tuple element ownership follows the same rules as struct fields:
+// strings and by-value aggregates are deep-retained, while pointers are
+// borrowed shallow references.
+fn emitTupleDefs(cg: *CG) {
+    for ki := 0; ki < len(cg.tupleKeys); ki = ki + 1 {
+        key := cg.tupleKeys[ki]
+        name := cg.tupleNames[key]
+        elems := str.Split(key, "|")
+        ct := "struct " + name
+        wp(cg, "struct " + name + " {\n")
+        for i := 0; i < len(elems); i = i + 1 {
+            wp(cg, "    " + elems[i] + " r" + strconv.Itoa(i) + ";\n")
+        }
+        wp(cg, "};\n\n")
+
+        base := ownedTypeBase(ct)
+        wp(cg, "static inline void _skink_retain_" + base + "(" + ct + " *v) {\n")
+        wp(cg, "    (void)v;\n")
+        for i := 0; i < len(elems); i = i + 1 {
+            if str.Equal(elems[i], "SkinkStr") {
+                wp(cg, "    skink_str_retain(v->r" + strconv.Itoa(i) + ");\n")
+            } else if ctypeOwnsMemory(elems[i]) {
+                wp(cg, "    _skink_retain_" + ownedTypeBase(elems[i]) + "(&v->r" + strconv.Itoa(i) + ");\n")
+            }
+        }
+        wp(cg, "}\n\n")
+
+        wp(cg, "static inline void _skink_release_" + base + "(" + ct + " *v) {\n")
+        wp(cg, "    (void)v;\n")
+        for i := len(elems) - 1; i >= 0; i = i - 1 {
+            if str.Equal(elems[i], "SkinkStr") {
+                wp(cg, "    skink_str_release(v->r" + strconv.Itoa(i) + ");\n")
+            } else if ctypeOwnsMemory(elems[i]) {
+                wp(cg, "    _skink_release_" + ownedTypeBase(elems[i]) + "(&v->r" + strconv.Itoa(i) + ");\n")
+            }
+        }
+        wp(cg, "}\n\n")
+
+        wp(cg, "static inline " + ct + " _skink_copy_" + base + "(" + ct + " src) {\n")
+        wp(cg, "    _skink_retain_" + base + "(&src);\n")
+        wp(cg, "    return src;\n")
+        wp(cg, "}\n\n")
+        wp(cg, "static inline " + ct + " _skink_assign_" + base + "(" + ct + " *dst, " + ct + " src) {\n")
+        wp(cg, "    _skink_retain_" + base + "(&src);\n")
+        wp(cg, "    _skink_release_" + base + "(dst);\n")
+        wp(cg, "    *dst = src;\n")
+        wp(cg, "    return src;\n")
+        wp(cg, "}\n\n")
+    }
+}
+
+// emitStructTopo emits a struct after any by-value struct fields it depends
+// on.  C requires a complete type for by-value fields, so forward declarations
+// alone are not sufficient when module/declaration order differs from the
+// dependency order.  Pointer fields do not create a dependency.
+fn emitStructTopo(cg: *CG, name: string) {
+    st := cg.structDecls[name]
+    if st.kind == 0 {
+        return
+    }
+    state := cg.structState[name]
+    if state == 2 {
+        return
+    }
+    if state == 1 {
+        posError(cg, st.filePath, st.line, st.col, "cyclic by-value struct dependency involving '" + name + "'")
+        return
+    }
+    cg.structState[name] = 1
+    setDeclContext(cg, st)
+    for i := 0; i < len(st.decl.structFields); i = i + 1 {
+        f := st.decl.structFields[i]
+        if len(f.typ) != 1 {
+            continue
+        }
+        ft := f.typ[0]
+        if ft.kind == ast.TY_NAMED {
+            dep := resolveTypeName(cg, ft.name)
+            if cg.structs[dep] {
+                savedFile := cg.currentFile
+                savedModule := cg.currentModule
+                emitStructTopo(cg, dep)
+                cg.currentFile = savedFile
+                cg.currentModule = savedModule
+            }
+        }
+    }
+    cg.structState[name] = 2
+    emitStructDef(cg, st)
+}
+
+// emitEnumDef lowers a payload-free enum to one #define per variant
+// (variants lower to int32_t constants). Payload-carrying variants are
+// diagnosed because tagged unions are outside the subset.
+fn emitEnumDef(cg: *CG, st: ast.Stmt) {
+    d := st.decl
+    if len(d.enumGenerics) > 0 || str.Len(d.monoKey) > 0 {
+        posError(cg, st.filePath, st.line, st.col, "generic enums are not yet implemented in the C emitter")
+        return
+    }
+    for i := 0; i < len(d.enumVariants); i = i + 1 {
+        v := d.enumVariants[i]
+        if len(v.payloads) > 0 {
+            posError(cg, st.filePath, st.line, st.col, "enum variant '" + v.name + "' has a payload; tagged unions are not yet implemented in the C emitter")
+        } else {
+            wp(cg, "#define " + variantCName(cg, v.name) + " " + strconv.Itoa(i) + "\n")
+        }
+    }
+    wp(cg, "\n")
+}
+
+// constPositiveIntText renders an integer literal exactly, independent of
+// the 32-bit host-int representation stored in Expr.intVal.
+fn constPositiveIntText(v: ast.Expr) -> (string, bool) {
+    lit := v.strVal
+    if str.Len(lit) == 0 {
+        lit = strconv.Itoa(v.intVal)
+    }
+    mag, neg, ok := parseUInt64Literal(lit)
+    if !ok || neg {
+        return "", false
+    }
+    txt := uint64Decimal(mag)
+    maxSigned64 := (uint64(1) << 63) - uint64(1)
+    if mag > maxSigned64 {
+        txt = txt + "ULL"
+    }
+    return txt, true
+}
+
+// constIntText renders the small integer constant forms the tracer backend
+// understands: an integer literal with an optional unary sign.  Anything more
+// complex is rejected rather than partially constant-folded here.
+fn constIntText(v: ast.Expr) -> (string, bool) {
+    if v.kind == ast.EX_INT {
+        return constPositiveIntText(v)
+    }
+    if v.kind == ast.EX_PREFIX && len(v.prefixRight) == 1 && v.prefixRight[0].kind == ast.EX_INT {
+        txt, ok := constPositiveIntText(v.prefixRight[0])
+        if !ok {
+            return "", false
+        }
+        lit := v.prefixRight[0].strVal
+        mag, neg, parsed := parseUInt64Literal(lit)
+        bit31 := uint64(1) << 31
+        bit63 := uint64(1) << 63
+        if str.Equal(v.prefixOp, "-") {
+            if parsed && !neg && mag == bit63 {
+                return "(-9223372036854775807LL - 1)", true
+            }
+            if parsed && !neg && mag == bit31 {
+                return "(-2147483647 - 1)", true
+            }
+            return "-" + txt, true
+        }
+        if str.Equal(v.prefixOp, "+") {
+            return txt, true
+        }
+    }
+    return "", false
+}
+
+// emitConstDef lowers constants to object-like #defines. Only integer
+// literal initializers are supported; anything else is diagnosed rather
+// than partially constant-folded.
+fn emitConstDef(cg: *CG, st: ast.Stmt) {
+    d := st.decl
+    if len(d.constValue) == 1 {
+        txt, ok := constIntText(d.constValue[0])
+        if ok {
+            wp(cg, "#define " + sanitize(globalKey(cg, d.constName)) + " (" + txt + ")\n")
+        } else {
+            posError(cg, st.filePath, st.line, st.col, "constant '" + d.constName + "' is not a payload-free integer literal")
+        }
+    }
+    for i := 0; i < len(d.constBlock); i = i + 1 {
+        item := d.constBlock[i]
+        txt := ""
+        ok := false
+        if len(item.value) == 1 {
+            txt, ok = constIntText(item.value[0])
+        }
+        if ok {
+            wp(cg, "#define " + sanitize(globalKey(cg, item.name)) + " (" + txt + ")\n")
+        } else {
+            posError(cg, st.filePath, st.line, st.col, "constant '" + item.name + "' is not a payload-free integer literal")
+        }
+    }
+}
+
+// globalKey returns the collision-resistant semantic key used for a global
+// variable. Non-main module globals are module-qualified just like functions.
+fn globalKey(cg: *CG, raw: string) -> string {
+    if hasDot(raw) {
+        return rewriteAlias(cg, raw)
+    }
+    if str.Len(cg.currentModule) > 0 && !str.Equal(cg.currentModule, "main") {
+        return cg.currentModule + "." + raw
+    }
+    return raw
+}
+
+// cGlobalName mangles a global's semantic key into its static C storage
+// name, keeping globals collision-free across modules.
+fn cGlobalName(key: string) -> string {
+    return "_skink_g_" + sanitize(key)
+}
+
+// globalVarName extracts and validates the single name of a module-level
+// variable declaration. The boolean result reports validity.
+fn globalVarName(cg: *CG, st: ast.Stmt) -> (string, bool) {
+    name := st.varName
+    if str.Len(name) == 0 && len(st.varNames) == 1 {
+        name = st.varNames[0]
+    }
+    if str.Len(name) == 0 {
+        posError(cg, st.filePath, st.line, st.col, "malformed global variable declaration")
+        return "", false
+    }
+    if len(st.varNames) > 1 {
+        posError(cg, st.filePath, st.line, st.col, "multiple-value global variable declarations are not yet implemented in the C emitter")
+        return "", false
+    }
+    return name, true
+}
+
+// globalCType determines a module-level variable's C type from its
+// annotation or initializer, matching the local-variable inference rules.
+fn globalCType(cg: *CG, st: ast.Stmt) -> string {
+    ct := ""
+    if len(st.varType) == 1 {
+        ct = astCType(cg, st.varType[0], st.filePath, st.line, st.col)
+    } else if len(st.varValue) == 1 {
+        ct = checkerCType(cg, exprType(cg, st.varValue[0]), st.filePath, st.line, st.col)
+    } else {
+        posError(cg, st.filePath, st.line, st.col, "global variable declaration needs a type or initializer")
+        ct = "int32_t"
+    }
+    if str.Len(ct) == 0 {
+        ct = "int32_t"
+    }
+    if str.Equal(ct, "void") {
+        posError(cg, st.filePath, st.line, st.col, "global variable cannot have void type")
+    }
+    return ct
+}
+
+// emitGlobalDef emits the zero-initialized storage for one global. Initializer
+// expressions are emitted separately into skink_init_globals so they may call
+// runtime functions, which a C file-scope initializer cannot do.
+fn emitGlobalDef(cg: *CG, st: ast.Stmt) {
+    setDeclContext(cg, st)
+    name, ok := globalVarName(cg, st)
+    if !ok {
+        return
+    }
+    key := globalKey(cg, name)
+    ct := globalCType(cg, st)
+    wp(cg, "static " + ct + " " + cGlobalName(key) + ";\n")
+}
+
+// emitGlobalInits emits one initialization function containing global
+// initializer assignments in resolved declaration order. This preserves
+// Skink's runtime initializer expressiveness without relying on non-standard
+// C constructor attributes.
+fn emitGlobalInits(cg: *CG, prog: frontend.Program) {
+    wb(cg, "static void skink_init_globals(void) {\n")
+    cg.ind = 1
+    pushScope(cg)
+    for i := 0; i < len(prog.decls); i = i + 1 {
+        st := prog.decls[i]
+        if !isLocalPath(st.filePath) || st.kind != ast.ST_VARDECL {
+            continue
+        }
+        setDeclContext(cg, st)
+        name, ok := globalVarName(cg, st)
+        if !ok {
+            continue
+        }
+        if len(st.varValue) != 1 {
+            continue
+        }
+        key := globalKey(cg, name)
+        value := emitStmtExpr(cg, st.varValue[0])
+        ct := globalCType(cg, st)
+        if str.Equal(ct, "errors_Error") && st.varValue[0].kind == ast.EX_NIL {
+            value = zeroValue("errors_Error")
+        }
+        if str.Equal(ct, "SkinkStr") {
+            line(cg, "skink_str_assign(&" + cGlobalName(key) + "," + value + ");")
+        } else if ctypeOwnsMemory(ct) && !str.Equal(ct, "SkinkStr") {
+            line(cg, "_skink_assign_" + ownedTypeBase(ct) + "(&" + cGlobalName(key) + "," + value + ");")
+        } else {
+            line(cg, cGlobalName(key) + " = " + value + ";")
+        }
+    }
+    endScope(cg)
+    cg.ind = 0
+    wb(cg, "}\n\n")
+}
+
+// setDeclContext establishes the file/module context used for position
+// diagnostics, type lookups, and name qualification while processing one
+// declaration.
+fn setDeclContext(cg: *CG, st: ast.Stmt) {
+    cg.currentFile = st.filePath
+    cg.currentModule = st.decl.moduleName
+    if str.Len(cg.currentModule) == 0 {
+        cg.currentModule = "main"
+    }
+    cg.exprCtx = ""
+}
+
+// registerAndEmitTypes is the first emission phase: it registers every
+// local declaration's symbols, validates shapes, pre-registers tuple types,
+// and emits the complete prelude — runtime includes, the errors.Error
+// ownership ABI, forward declarations, type/const/global definitions, and
+// all function prototypes. Registration is deliberately separate from body
+// emission because neither module nor declaration order is meaningful to
+// the C linker.
+fn registerAndEmitTypes(cg: *CG, prog: frontend.Program) {
+    // First register every symbol.  Registration is deliberately separate
+    // from emission because neither module nor declaration order is useful to
+    // the C linker or to mutually referential function prototypes.
+    for i := 0; i < len(prog.decls); i = i + 1 {
+        st := prog.decls[i]
+        if !isLocalPath(st.filePath) {
+            continue
+        }
+        setDeclContext(cg, st)
+        if st.kind == ast.ST_IMPORT {
+            scanImport(cg, st)
+        }
+        d := st.decl
+        if st.kind == ast.ST_FN || st.kind == ast.ST_EXTERN {
+            if d.fnIsExtern || st.kind == ast.ST_EXTERN {
+                cg.externs[d.fnName] = true
+                if len(d.fnRetTypes) > 1 {
+                    posError(cg, st.filePath, st.line, st.col, "extern functions with multiple return values are not supported by the C emitter")
+                }
+            } else {
+                cg.fns[d.fnName] = true
+                validateFunction(cg, st)
+                if str.Equal(d.fnName, cg.entryName) {
+                    cg.entryFound = true
+                    if len(d.fnParams) != 0 {
+                        posError(cg, st.filePath, st.line, st.col, "entry function '" + cg.entryName + "' must not have parameters")
+                    }
+                    if len(d.fnRetTypes) == 1 {
+                        cg.entryRetC = astCType(cg, d.fnRetTypes[0], st.filePath, st.line, st.col)
+                        if !str.Equal(cg.entryRetC, "int32_t") {
+                            posError(cg, st.filePath, st.line, st.col, "entry function must return int or nothing")
+                        }
+                    } else if len(d.fnRetTypes) == 0 {
+                        cg.entryRetC = "void"
+                    } else {
+                        posError(cg, st.filePath, st.line, st.col, "entry function must return int or nothing")
+                    }
+                }
+            }
+        }
+        if st.kind == ast.ST_STRUCT {
+            cg.structs[d.structName] = true
+            cg.structDecls[d.structName] = st
+            for mj := 0; mj < len(d.structMethods); mj = mj + 1 {
+                m := d.structMethods[mj]
+                qm := d.structName + "." + m.fnName
+                cg.fns[qm] = true
+                cg.methodDecls[qm] = m
+                cg.methodParents[qm] = st
+                cg.methodKeys = append(cg.methodKeys, qm)
+                validateMethod(cg, d.structName, m, st)
+            }
+        }
+        if st.kind == ast.ST_ENUM {
+            cg.enums[d.enumName] = true
+            for j := 0; j < len(d.enumVariants); j = j + 1 {
+                cg.variants[d.enumVariants[j].name] = true
+                cg.variantOwner[d.enumVariants[j].name] = d.enumName
+            }
+        }
+        if st.kind == ast.ST_CONST {
+            if str.Len(d.constName) > 0 {
+                cg.consts[globalKey(cg, d.constName)] = true
+            }
+            for j := 0; j < len(d.constBlock); j = j + 1 {
+                cg.consts[globalKey(cg, d.constBlock[j].name)] = true
+            }
+        }
+        if st.kind == ast.ST_TYPEALIAS {
+            if len(d.aliasType) == 1 {
+                cg.aliases[d.aliasName] = d.aliasType[0]
+            } else {
+                posError(cg, st.filePath, st.line, st.col, "malformed type alias '" + d.aliasName + "'")
+            }
+        }
+        if st.kind == ast.ST_VARDECL {
+            gname := st.varName
+            if str.Len(gname) == 0 && len(st.varNames) == 1 {
+                gname = st.varNames[0]
+            }
+            if str.Len(gname) > 0 {
+                cg.globals[globalKey(cg, gname)] = true
+            }
+        }
+    }
+
+    // Pre-register multi-return tuple shapes now that all aliases, structs,
+    // and enums are known. This pass has no emitted output of its own.
+    for ti := 0; ti < len(prog.decls); ti = ti + 1 {
+        st := prog.decls[ti]
+        if !isLocalPath(st.filePath) {
+            continue
+        }
+        setDeclContext(cg, st)
+        scanTupleShapesInStmt(cg, st)
+        if st.kind == ast.ST_FN {
+            registerTupleShapeForDecl(cg, st.decl, st.filePath, st.line, st.col)
+            scanTupleShapesInStmts(cg, st.decl.fnBody)
+        }
+    }
+    for ti := 0; ti < len(cg.methodKeys); ti = ti + 1 {
+        qm := cg.methodKeys[ti]
+        parent := cg.methodParents[qm]
+        setDeclContext(cg, parent)
+        registerTupleShapeForDecl(cg, cg.methodDecls[qm], parent.filePath, parent.line, parent.col)
+        scanTupleShapesInStmts(cg, cg.methodDecls[qm].fnBody)
+    }
+
+    wp(cg, "/* generated by baby-skink (strict tracer C emitter) */\n")
+    wp(cg, "#include \"skink_rt.h\"\n\n")
+    wp(cg, "typedef struct { SkinkStr message; } errors_Error;\n\n")
+    wp(cg, "static inline void _skink_retain_errors_Error(errors_Error *v) {\n")
+    wp(cg, "    skink_str_retain(v->message);\n")
+    wp(cg, "}\n\n")
+    wp(cg, "static inline void _skink_release_errors_Error(errors_Error *v) {\n")
+    wp(cg, "    skink_str_release(v->message);\n")
+    wp(cg, "}\n\n")
+    wp(cg, "static inline errors_Error _skink_copy_errors_Error(errors_Error src) {\n")
+    wp(cg, "    _skink_retain_errors_Error(&src);\n")
+    wp(cg, "    return src;\n")
+    wp(cg, "}\n\n")
+    wp(cg, "static inline errors_Error _skink_assign_errors_Error(errors_Error *dst, errors_Error src) {\n")
+    wp(cg, "    _skink_retain_errors_Error(&src);\n")
+    wp(cg, "    _skink_release_errors_Error(dst);\n")
+    wp(cg, "    *dst = src;\n")
+    wp(cg, "    return src;\n")
+    wp(cg, "}\n\n")
+    wp(cg, "static void skink_init_globals(void);\n\n")
+
+    // Forward declarations and type/constant definitions.
+    for i := 0; i < len(prog.decls); i = i + 1 {
+        st := prog.decls[i]
+        if !isLocalPath(st.filePath) {
+            continue
+        }
+        d := st.decl
+        if st.kind == ast.ST_STRUCT {
+            wp(cg, "struct " + sanitize(d.structName) + ";\n")
+        }
+    }
+    wp(cg, "\n")
+    for i := 0; i < len(prog.decls); i = i + 1 {
+        st := prog.decls[i]
+        if !isLocalPath(st.filePath) {
+            continue
+        }
+        setDeclContext(cg, st)
+        if st.kind == ast.ST_STRUCT {
+            emitStructTopo(cg, st.decl.structName)
+        } else if st.kind == ast.ST_ENUM {
+            emitEnumDef(cg, st)
+        } else if st.kind == ast.ST_CONST {
+            emitConstDef(cg, st)
+        } else if st.kind == ast.ST_TYPEALIAS {
+            // Aliases are compile-time type names only; registration above is
+            // their complete representation. No C declaration is required.
+        } else if st.kind == ast.ST_TEMPLATE {
+            posError(cg, st.filePath, st.line, st.col, "template declarations are not yet implemented in the C emitter")
+        } else if st.kind == ast.ST_RULESET {
+            posError(cg, st.filePath, st.line, st.col, "ruleset declarations are not yet implemented in the C emitter")
+        } else if st.kind == ast.ST_SERVICE {
+            posError(cg, st.filePath, st.line, st.col, "service declarations are not yet implemented in the C emitter")
+        } else if st.kind == ast.ST_VARDECL {
+            emitGlobalDef(cg, st)
+        } else if st.kind == ast.ST_EMBED {
+            posError(cg, st.filePath, st.line, st.col, "embed declarations are not yet implemented in the C emitter")
+        }
+    }
+    emitTupleDefs(cg)
+
+    for i := 0; i < len(prog.decls); i = i + 1 {
+        st := prog.decls[i]
+        if !isLocalPath(st.filePath) {
+            continue
+        }
+        setDeclContext(cg, st)
+        d := st.decl
+        if st.kind == ast.ST_EXTERN || (st.kind == ast.ST_FN && d.fnIsExtern) {
+            emitPrototype(cg, d, st.filePath, st.line, st.col, true)
+        } else if st.kind == ast.ST_FN {
+            emitPrototype(cg, d, st.filePath, st.line, st.col, false)
+        }
+    }
+    for mi := 0; mi < len(cg.methodKeys); mi = mi + 1 {
+        qm := cg.methodKeys[mi]
+        parent := cg.methodParents[qm]
+        setDeclContext(cg, parent)
+        md := qualifiedMethodDecl(parent.decl.structName, cg.methodDecls[qm])
+        emitPrototype(cg, md, parent.filePath, parent.line, parent.col, false)
+    }
+    wp(cg, "\n")
+}
+
+// emitFunctions emits all function bodies: ordinary functions in
+// declaration order, then struct methods (which are nested declarations
+// rather than top-level statements) under their containing struct's
+// context.
+fn emitFunctions(cg: *CG, prog: frontend.Program) {
+    for i := 0; i < len(prog.decls); i = i + 1 {
+        st := prog.decls[i]
+        if !isLocalPath(st.filePath) {
+            continue
+        }
+        if st.kind != ast.ST_FN || st.decl.fnIsExtern {
+            continue
+        }
+        cg.currentFile = st.filePath
+        cg.currentModule = st.decl.moduleName
+        if str.Len(cg.currentModule) == 0 {
+            cg.currentModule = "main"
+        }
+        cg.exprCtx = ""
+        if str.Len(st.decl.monoKey) > 0 {
+            // Generic instantiation contexts are future work; validation has
+            // already emitted the diagnostic, so skip the body rather than
+            // risk using the wrong checker key namespace.
+            continue
+        }
+        emitFunction(cg, st)
+    }
+
+    // Struct methods are nested declarations rather than top-level ST_FN
+    // statements. Emit them after ordinary functions under the lexical
+    // context of their containing struct; their explicit self parameter is
+    // just the first C parameter.
+    for mi := 0; mi < len(cg.methodKeys); mi = mi + 1 {
+        qm := cg.methodKeys[mi]
+        parent := cg.methodParents[qm]
+        setDeclContext(cg, parent)
+        md := qualifiedMethodDecl(parent.decl.structName, cg.methodDecls[qm])
+        mst := parent
+        mst.kind = ast.ST_FN
+        mst.decl = md
+        emitFunction(cg, mst)
+    }
+}
+
+// emitEntry emits the C entry point wrapper. Board init and global
+// initialization always run before the user's entry function; void entries
+// return 0, int entries forward their status. app_main targets use the
+// ESP-IDF entry convention.
+fn emitEntry(cg: *CG) {
+    if !cg.entryFound {
+        posError(cg, "", 0, 0, "entry function '" + cg.entryName + "' was not found in local declarations")
+        return
+    }
+    entry := cg.target.entry
+    if str.Len(entry) == 0 {
+        entry = "main"
+    }
+    if str.Equal(entry, "app_main") {
+        wb(cg, "void app_main(void) {\n")
+        wb(cg, "    skink_board_init();\n")
+        wb(cg, "    skink_init_globals();\n")
+        wb(cg, "    main_skink();\n")
+        wb(cg, "}\n")
+        return
+    }
+    if !str.Equal(entry, "main") {
+        posError(cg, "", 0, 0, "target entry '" + entry + "' is not supported (expected 'main' or 'app_main')")
+        return
+    }
+    wb(cg, "int main(void) {\n")
+    wb(cg, "    skink_board_init();\n")
+    wb(cg, "    skink_init_globals();\n")
+    if str.Equal(cg.entryRetC, "void") {
+        wb(cg, "    main_skink();\n")
+        wb(cg, "    return 0;\n")
+    } else {
+        wb(cg, "    return (int)main_skink();\n")
+    }
+    wb(cg, "}\n")
+}
+
+// EmitProgram lowers prog's local declarations to a complete C99 translation
+// unit.  On success the first result is the C text and the diagnostic slice is
+// empty.  On any unsupported construct the first result is empty and every
+// diagnostic carries the best available source position.  Declarations in
+// hosted stdlib implementation files (/std/ or /mod/) are intentionally not
+// emitted; their tracer-supported operations are mapped directly to the small
+// runtime ABI by emitMappedCall.
+pub fn EmitProgram(prog: frontend.Program, entry: string, target: Target) -> (string, []string) {
+    c := prog.checker
+    cg := newCG(&c, target, entry)
+
+    registerAndEmitTypes(&cg, prog)
+    emitFunctions(&cg, prog)
+    emitGlobalInits(&cg, prog)
+    emitEntry(&cg)
+
+    if len(cg.errors) > 0 {
+        return "", cg.errors
+    }
+    return cg.prelude.String() + cg.lits.String() + cg.body.String(), []string{}
+}

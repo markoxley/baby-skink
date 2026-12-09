@@ -1,0 +1,1 @@
+tests/compilefail/host_select.skink:23:5: error: select is not yet implemented in the C emitter

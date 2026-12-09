@@ -1,0 +1,256 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler emitting portable C99
+//          and linking through each board's direct vendor toolchain.
+//
+// File:    pkg/toolchain_test.skink
+// Purpose: Unit tests for process execution helpers: whitespace word
+//          splitting, executable availability probes, empty/success/failure
+//          Run statuses, Size output capture, Berkeley-size Measure parsing
+//          and failure handling, exact ObjcopyHex/ObjcopyBin argv ordering,
+//          objcopy status propagation, and CompileC argv construction with
+//          root-anchored relative runtime sources. Executable-format tests
+//          use temporary fake shell scripts beneath a unique fixture directory
+//          under .baby-skink/unit-fixtures and clean them up best-effort.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module toolchain_test
+
+import "std/fs"
+import "std/os"
+import "std/str"
+import "std/strconv"
+import "std/testing"
+import "pkg/toolchain"
+
+const toolchainFixtureRoot = ".baby-skink/unit-fixtures/toolchain"
+
+// prepareToolchainFixture creates the uniquely named fake-tool fixture directory.
+fn prepareToolchainFixture() {
+    fs.Mkdir(".baby-skink")
+    fs.Mkdir(".baby-skink/unit-fixtures")
+    fs.Mkdir(toolchainFixtureRoot)
+}
+
+// cleanupToolchainFixture best-effort removes every fake tool and recording
+// file created by this suite, then removes the unique fixture directory.
+fn cleanupToolchainFixture() {
+    fs.Remove(toolchainFixtureRoot + "/size-ok.sh")
+    fs.Remove(toolchainFixtureRoot + "/size-fail.sh")
+    fs.Remove(toolchainFixtureRoot + "/size-malformed.sh")
+    fs.Remove(toolchainFixtureRoot + "/objcopy-record.sh")
+    fs.Remove(toolchainFixtureRoot + "/objcopy-fail.sh")
+    fs.Remove(toolchainFixtureRoot + "/cc-record.sh")
+    fs.Remove(toolchainFixtureRoot + "/objcopy.args")
+    fs.Remove(toolchainFixtureRoot + "/compile.args")
+    fs.Remove(toolchainFixtureRoot)
+}
+
+// fixtureAbs converts a fixture-relative path to an absolute path when the
+// current working directory is available, keeping shell redirections robust.
+fn fixtureAbs(rel: string) -> string {
+    cwd := os.Getwd()
+    if str.Len(cwd) > 0 {
+        return cwd + "/" + rel
+    }
+    return rel
+}
+
+// writeFixture writes one fixture file and records a test failure if the write fails.
+fn writeFixture(path: string, content: string) {
+    err := fs.WriteAll(path, content)
+    testing.AssertEqualString("", err.message, "write fixture " + path)
+}
+
+// writeExecutable writes a fake executable shell script and marks it executable.
+fn writeExecutable(path: string, content: string) {
+    writeFixture(path, content)
+    rc := os.Exec([]string{"chmod", "+x", path})
+    testing.AssertEqualInt(0, rc, "chmod fake executable " + path)
+}
+
+// recordingScript returns a shell script that records each argv element on
+// its own line in recordPath. A loop is used instead of shell expansion or
+// command joining so exactly one argv token is represented per output line.
+fn recordingScript(recordPath: string) -> string {
+    return "#!/bin/sh\n" +
+        "for arg in \"$@\"; do\n" +
+        "  echo \"$arg\"\n" +
+        "done > " + recordPath + "\n" +
+        "exit 0\n"
+}
+
+// writeSizeFake writes a fake Berkeley-size executable with the supplied
+// payload lines and process exit status embedded in the script.
+fn writeSizeFake(path: string, payload: string, status: int) {
+    writeExecutable(path, "#!/bin/sh\n" + payload + "exit " + strconv.Itoa(status) + "\n")
+}
+
+// TestSplitWords verifies empty input, single words, and repeated spaces;
+// empty fields produced by str.Split are deliberately filtered out.
+pub fn TestSplitWords() {
+    testing.AssertEqualInt(0, len(toolchain.splitWords("")), "empty string yields no words")
+    testing.AssertEqualInt(0, len(toolchain.splitWords("   ")), "only spaces yields no words")
+
+    one := toolchain.splitWords("alpha")
+    testing.AssertEqualInt(1, len(one), "single word count")
+    testing.AssertEqualString("alpha", one[0], "single word text")
+
+    words := toolchain.splitWords("  -O2   -Wall  input.c ")
+    testing.AssertEqualInt(3, len(words), "repeated spaces produce three words")
+    testing.AssertEqualString("-O2", words[0], "first word")
+    testing.AssertEqualString("-Wall", words[1], "second word")
+    testing.AssertEqualString("input.c", words[2], "third word")
+}
+
+// TestAvailable verifies availability probing for an expected POSIX shell,
+// an empty command, and a command name deliberately chosen to be absent.
+pub fn TestAvailable() {
+    testing.AssertTrue(toolchain.Available("sh"), "sh should be available on the supported test host")
+    testing.AssertFalse(toolchain.Available(""), "empty command is unavailable")
+    testing.AssertFalse(toolchain.Available("definitely-missing-baby-skink-toolchain-command"), "missing command is unavailable")
+}
+
+// TestRunStatuses verifies empty argv failure, successful shell status, and
+// propagation of a non-zero shell exit status where POSIX sh is supported.
+pub fn TestRunStatuses() {
+    var empty []string
+    testing.AssertEqualInt(1, toolchain.Run(empty), "empty argv returns status 1")
+
+    if toolchain.Available("sh") {
+        testing.AssertEqualInt(0, toolchain.Run([]string{"sh", "-c", "exit 0"}), "sh success status")
+        testing.AssertEqualInt(7, toolchain.Run([]string{"sh", "-c", "exit 7"}), "sh non-zero status propagated")
+    }
+}
+
+// TestMeasureWithFakeSize verifies Size captures stdout/status and Measure
+// parses Berkeley-format text/data/bss fields while skipping the header.
+pub fn TestMeasureWithFakeSize() {
+    prepareToolchainFixture()
+    sizePath := toolchainFixtureRoot + "/size-ok.sh"
+    writeSizeFake(sizePath,
+        "echo '   text    data     bss     dec     hex filename'\n" +
+        "echo '   1234      56      78    1368     558 fixture.elf'\n", 0)
+
+    out, sizeRC := toolchain.Size(sizePath, "fixture.elf")
+    testing.AssertEqualInt(0, sizeRC, "fake size exits successfully")
+    testing.AssertContains(out, "1234", "Size captures text count line")
+    testing.AssertContains(out, "filename", "Size captures header")
+
+    text, data, bss, ok := toolchain.Measure(sizePath, "fixture.elf")
+    testing.AssertTrue(ok, "Measure recognizes Berkeley output")
+    testing.AssertEqualInt(1234, text, "text bytes parsed")
+    testing.AssertEqualInt(56, data, "data bytes parsed")
+    testing.AssertEqualInt(78, bss, "bss bytes parsed")
+
+    cleanupToolchainFixture()
+}
+
+// TestMeasureFailures verifies tool failure, malformed output, and a missing
+// executable all produce the explicit false result and zero sizes rather
+// than guessed memory usage.
+pub fn TestMeasureFailures() {
+    prepareToolchainFixture()
+    failPath := toolchainFixtureRoot + "/size-fail.sh"
+    malformedPath := toolchainFixtureRoot + "/size-malformed.sh"
+    writeSizeFake(failPath, "echo '   text    data     bss     dec     hex filename'\n", 3)
+    writeSizeFake(malformedPath,
+        "echo 'not numeric output at all'\n" +
+        "echo '1 bad 3 extra fields here'\n", 0)
+
+    text, data, bss, ok := toolchain.Measure(failPath, "fixture.elf")
+    testing.AssertFalse(ok, "non-zero size tool status rejected")
+    testing.AssertEqualInt(0, text, "failed text size zero")
+    testing.AssertEqualInt(0, data, "failed data size zero")
+    testing.AssertEqualInt(0, bss, "failed bss size zero")
+
+    text, data, bss, ok = toolchain.Measure(malformedPath, "fixture.elf")
+    testing.AssertFalse(ok, "malformed size output rejected")
+    testing.AssertEqualInt(0, text, "malformed text size zero")
+    testing.AssertEqualInt(0, data, "malformed data size zero")
+    testing.AssertEqualInt(0, bss, "malformed bss size zero")
+
+    text, data, bss, ok = toolchain.Measure(toolchainFixtureRoot + "/no-such-size", "fixture.elf")
+    testing.AssertFalse(ok, "missing size executable rejected")
+    testing.AssertEqualInt(0, text, "missing executable text size zero")
+    testing.AssertEqualInt(0, data, "missing executable data size zero")
+    testing.AssertEqualInt(0, bss, "missing executable bss size zero")
+
+    cleanupToolchainFixture()
+}
+
+// TestObjcopyArgv verifies ObjcopyHex and ObjcopyBin construct the exact
+// documented argv order without joining arguments through a shell.
+pub fn TestObjcopyArgv() {
+    prepareToolchainFixture()
+    fake := toolchainFixtureRoot + "/objcopy-record.sh"
+    recordRel := toolchainFixtureRoot + "/objcopy.args"
+    writeExecutable(fake, recordingScript(fixtureAbs(recordRel)))
+
+    testing.AssertEqualInt(0, toolchain.ObjcopyHex(fake, "input.elf", "output.hex"), "fake objcopy hex succeeds")
+    content, readErr := fs.ReadAll(recordRel)
+    testing.AssertEqualString("", readErr.message, "read recorded objcopy hex argv")
+    testing.AssertEqualString("-O\nihex\n-R\n.eeprom\ninput.elf\noutput.hex\n", content, "ObjcopyHex argv order")
+
+    testing.AssertEqualInt(0, toolchain.ObjcopyBin(fake, "input.elf", "output.bin"), "fake objcopy bin succeeds")
+    content, readErr = fs.ReadAll(recordRel)
+    testing.AssertEqualString("", readErr.message, "read recorded objcopy bin argv")
+    testing.AssertEqualString("-O\nbinary\n-R\n.eeprom\ninput.elf\noutput.bin\n", content, "ObjcopyBin argv order")
+
+    cleanupToolchainFixture()
+}
+
+// TestObjcopyStatusPropagation verifies objcopy wrapper functions return the
+// child process status instead of translating non-zero failure to success.
+pub fn TestObjcopyStatusPropagation() {
+    prepareToolchainFixture()
+    fake := toolchainFixtureRoot + "/objcopy-fail.sh"
+    writeExecutable(fake, "#!/bin/sh\nexit 9\n")
+
+    testing.AssertEqualInt(9, toolchain.ObjcopyHex(fake, "in.elf", "out.hex"), "ObjcopyHex propagates failure status")
+    testing.AssertEqualInt(9, toolchain.ObjcopyBin(fake, "in.elf", "out.bin"), "ObjcopyBin propagates failure status")
+
+    cleanupToolchainFixture()
+}
+
+// TestCompileCArgv verifies CompileC preserves compiler/linker flags as
+// separate argv tokens, adds the runtime include directory, anchors relative
+// runtime sources at root while leaving absolute sources unchanged, and puts
+// -o plus the output path last.
+pub fn TestCompileCArgv() {
+    prepareToolchainFixture()
+    fake := toolchainFixtureRoot + "/cc-record.sh"
+    recordRel := toolchainFixtureRoot + "/compile.args"
+    writeExecutable(fake, recordingScript(fixtureAbs(recordRel)))
+
+    var cflags []string
+    cflags = append(cflags, "-O2")
+    cflags = append(cflags, "-mmcu=atmega328p")
+    var ldflags []string
+    ldflags = append(ldflags, "-Wl,-relax")
+    var runtime []string
+    runtime = append(runtime, "runtime/core.c")
+    runtime = append(runtime, "/abs/extra.c")
+
+    rc := toolchain.CompileC(fake, cflags, ldflags, runtime, "input.c", "out.elf", "/root")
+    testing.AssertEqualInt(0, rc, "fake compiler status returned")
+    content, readErr := fs.ReadAll(recordRel)
+    testing.AssertEqualString("", readErr.message, "read recorded compile argv")
+    expected := "-O2\n" +
+        "-mmcu=atmega328p\n" +
+        "-I/root/runtime/include\n" +
+        "input.c\n" +
+        "/root/runtime/core.c\n" +
+        "/abs/extra.c\n" +
+        "-Wl,-relax\n" +
+        "-o\n" +
+        "out.elf\n"
+    testing.AssertEqualString(expected, content, "CompileC exact argv order and anchoring")
+
+    cleanupToolchainFixture()
+}

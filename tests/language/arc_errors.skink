@@ -1,0 +1,49 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/arc_errors.skink
+// Purpose: Regression test for ownership of the baby-skink errors.Error representation, including construction, return, assignment, and empty-value replacement.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for ownership of the baby-skink errors.Error representation,
+// including construction, return, assignment, and empty-value replacement.
+module main
+
+import "std/io"
+import "std/str"
+import "std/errors"
+
+extern fn skink_rc_live() -> int
+
+// makeErr constructs an error with a dynamically built message.
+fn makeErr() -> errors.Error {
+    return errors.New(str.Concat("bad", "!"))
+}
+
+// exercise covers error construction, printing, replacement with the
+// empty error, and reassignment ownership.
+fn exercise() {
+    e := makeErr()
+    io.PrintLine(e.message)
+    e = errors.None()
+    e = errors.New(str.Concat("next", "?"))
+    io.PrintLine(e.message)
+}
+
+// main runs the exercise and fails if any error message storage leaks.
+fn main() -> int {
+    exercise()
+    if skink_rc_live() != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("error-arc-ok")
+    return 0
+}

@@ -1,0 +1,55 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/globals_aliases_switch.skink
+// Purpose: Regression test for type aliases, runtime-initialized globals, and integer switch lowering without C fallthrough.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for type aliases, runtime-initialized globals, and
+// integer switch lowering without C fallthrough.
+module main
+
+import "std/io"
+
+type Score = int
+
+var counter: Score = 4
+var message = "ready"
+
+// bump increments the aliased global counter and returns it.
+fn bump() -> int {
+    counter += 3
+    return counter
+}
+
+// main verifies the until loop count, integer switch dispatch without
+// fallthrough, aliased global mutation, and global string initialization.
+fn main() -> int {
+    x := 0
+    until x >= 3 {
+        x += 1
+    }
+    result := 0
+    switch x {
+    case 1:
+        result = 10
+    case 3:
+        result = 30
+    default:
+        result = -1
+    }
+    if bump() != 7 || result != 30 {
+        io.PrintLine("bad")
+        return 1
+    }
+    io.PrintLine(message)
+    io.PrintLine("ok")
+    return 0
+}

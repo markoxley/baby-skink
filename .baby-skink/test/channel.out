@@ -1,0 +1,3 @@
+tests/compilefail/uno_channel.skink:20:5: error[B102]: chan requires capability `threads` (not provided by board `uno`)
+tests/compilefail/uno_channel.skink:20:11: error[B102]: chan requires capability `threads` (not provided by board `uno`)
+tests/compilefail/uno_channel.skink:21:8: error[B102]: channel send requires capability `threads` (not provided by board `uno`)

@@ -1,0 +1,24 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/function_typed_variable.skink
+// Purpose: Compile-fail fixture: a local variable explicitly annotated with the canonical function type fn(int) -> int requires first-class function storage that baby-skink does not implement, so the backend must reject the variable type instead of inventing a pointer representation.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The variable is intentionally uninitialized and unused so the diagnostic is
+// specific to the annotated storage type; the canonical unused-variable
+// warning is expected.
+module main
+
+// main declares a function-typed local; the compile failure occurs when the
+// explicit fn(int) -> int annotation is lowered.
+fn main() {
+    var f: fn(int) -> int
+}

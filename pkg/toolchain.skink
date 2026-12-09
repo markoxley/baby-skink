@@ -1,0 +1,125 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/toolchain.skink
+// Purpose: Small process execution helpers for vendor toolchains. Commands are executed as argv arrays rather than through a shell.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// toolchain.skink — small process execution helpers for vendor toolchains.
+// Commands are executed as argv arrays rather than through a shell.
+module toolchain
+
+import "std/os"
+import "std/str"
+import "std/strconv"
+
+// splitWords splits a simple whitespace-separated flag/source list. Board
+// profiles should use TOML arrays once structured values are available; this
+// helper exists for the initial direct-toolchain path.
+pub fn splitWords(s: string) -> []string {
+    var out []string
+    parts := str.Split(s, " ")
+    for i := 0; i < len(parts); i = i + 1 {
+        if str.Len(parts[i]) > 0 {
+            out = append(out, parts[i])
+        }
+    }
+    return out
+}
+
+// Run executes argv and returns its process status.
+pub fn Run(argv: []string) -> int {
+    if len(argv) == 0 {
+        return 1
+    }
+    return os.Exec(argv)
+}
+
+// Available probes a toolchain executable without invoking a shell. It is
+// used before compilation so a missing cross-compiler produces a targeted
+// diagnostic instead of an opaque exec status.
+pub fn Available(cmd: string) -> bool {
+    if str.Len(cmd) == 0 {
+        return false
+    }
+    _, rc := os.ExecWithOutput([]string{cmd, "--version"})
+    return rc == 0
+}
+
+// CompileC compiles and links cpath with the selected runtime sources.
+// Flags and runtime paths remain argv tokens end-to-end; they are not joined
+// and re-split, so paths or future flags containing spaces are not corrupted.
+// Relative runtime paths and the runtime include directory are anchored at
+// root so the compiler can be invoked from outside its source directory.
+pub fn CompileC(cc: string, cflags: []string, ldflags: []string, runtime: []string, cpath: string, out: string, root: string) -> int {
+    var argv []string
+    argv = append(argv, cc)
+    for i := 0; i < len(cflags); i = i + 1 {
+        argv = append(argv, cflags[i])
+    }
+    argv = append(argv, "-I" + root + "/runtime/include")
+    argv = append(argv, cpath)
+    for i := 0; i < len(runtime); i = i + 1 {
+        src := runtime[i]
+        if !str.StartsWith(src, "/") {
+            src = root + "/" + src
+        }
+        argv = append(argv, src)
+    }
+    for i := 0; i < len(ldflags); i = i + 1 {
+        argv = append(argv, ldflags[i])
+    }
+    argv = append(argv, "-o")
+    argv = append(argv, out)
+    return Run(argv)
+}
+
+// ObjcopyHex converts an ELF artifact to Intel HEX.
+pub fn ObjcopyHex(objcopy: string, elf: string, hex: string) -> int {
+    return Run([]string{objcopy, "-O", "ihex", "-R", ".eeprom", elf, hex})
+}
+
+// ObjcopyBin converts an ELF artifact to a raw binary image.
+pub fn ObjcopyBin(objcopy: string, elf: string, bin: string) -> int {
+    return Run([]string{objcopy, "-O", "binary", "-R", ".eeprom", elf, bin})
+}
+
+// Size runs the target size tool against an ELF artifact and returns its
+// stdout plus process status.
+pub fn Size(sizeTool: string, elf: string) -> (string, int) {
+    return os.ExecWithOutput([]string{sizeTool, elf})
+}
+
+// Measure parses Berkeley-format size output into text/data/bss byte counts.
+// The boolean result is false when the tool failed or its output shape was
+// unrecognized; callers must not guess memory usage in that case.
+pub fn Measure(sizeTool: string, elf: string) -> (int, int, int, bool) {
+    out, rc := Size(sizeTool, elf)
+    if rc != 0 {
+        return 0, 0, 0, false
+    }
+    lines := str.Split(out, "\n")
+    for i := 0; i < len(lines); i = i + 1 {
+        words := splitWords(lines[i])
+        if len(words) < 4 {
+            continue
+        }
+        if str.Equal(words[0], "text") {
+            continue
+        }
+        text, okText := strconv.ParseInt(words[0])
+        data, okData := strconv.ParseInt(words[1])
+        bss, okBss := strconv.ParseInt(words[2])
+        if okText && okData && okBss {
+            return text, data, bss, true
+        }
+    }
+    return 0, 0, 0, false
+}

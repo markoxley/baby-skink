@@ -1,0 +1,226 @@
+        -:    0:Source:/home/mark/Projects/skink-lang/tools/baby-skink/runtime/include/skink_rt.h
+        -:    0:Graph:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/skink_panic.gcno
+        -:    0:Data:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/skink_panic.gcda
+        -:    0:Runs:11
+        -:    1:/* Copyright 2026 Mark Oxley. All rights reserved.
+        -:    2: *
+        -:    3: * Project: baby-skink — MCU-targeting Skink compiler: reuses the
+        -:    4: *          canonical Skink resolver and type checker, lowers checked
+        -:    5: *          programs to portable C99, and links them with this modular
+        -:    6: *          board-specific runtime through the target's vendor toolchain.
+        -:    7: *
+        -:    8: * File:    runtime/include/skink_rt.h
+        -:    9: * Purpose: C ABI contract between baby-skink emitted C99 and the
+        -:   10: *          modular runtime pieces under runtime/core, runtime/arch and
+        -:   11: *          runtime/board.
+        -:   12: * Author:  Mark Oxley
+        -:   13: * Created: 2026
+        -:   14: *
+        -:   15: * SPDX-License-Identifier: MIT
+        -:   16: *
+        -:   17: * See the LICENSE file in the repository root for the full license text.
+        -:   18: *
+        -:   19: * Design notes:
+        -:   20: *  - Strings are length-carrying (SkinkStr). A negative length means the
+        -:   21: *    payload resides in program flash (AVR PROGMEM); the magnitude is the
+        -:   22: *    length. Always access bytes through skink_str_peek() and lengths
+        -:   23: *    through skink_str_len_safe() so flash strings work transparently.
+        -:   24: *  - The ABI is intentionally extensible: slice/map/ARC types are
+        -:   25: *    forward-declared here but not yet implemented. New entry points
+        -:   26: *    must use fixed-width types and must not assume a host OS.
+        -:   27: *  - Platform abstraction: the portable core (runtime/core) implements
+        -:   28: *    strings, printing, memory and panic on top of a small set of
+        -:   29: *    platform hooks that each arch (host, avr, ...) must provide:
+        -:   30: *        void  skink_out_byte(uint8_t b);         raw output byte
+        -:   31: *        void *skink_platform_alloc(size_t n);    raw memory (never NULL)
+        -:   32: *        void  skink_platform_free(void *p);      may be a no-op
+        -:   33: *        void  skink_platform_halt(void);         stop the world
+        -:   34: */
+        -:   35:#ifndef SKINK_RT_H
+        -:   36:#define SKINK_RT_H
+        -:   37:
+        -:   38:#include <stdint.h>
+        -:   39:#include <stddef.h>
+        -:   40:
+        -:   41:#ifdef __AVR__
+        -:   42:#include <avr/pgmspace.h>
+        -:   43:#endif
+        -:   44:#ifndef PROGMEM
+        -:   45:/* Empty PROGMEM fallback so flash attributes compile away on the host. */
+        -:   46:#define PROGMEM
+        -:   47:#endif
+        -:   48:#ifndef PSTR
+        -:   49:/* Identity PSTR fallback for non-AVR builds. */
+        -:   50:#define PSTR(x) (x)
+        -:   51:#endif
+        -:   52:
+        -:   53:#ifdef __cplusplus
+        -:   54:extern "C" {
+        -:   55:#endif
+        -:   56:
+        -:   57:/* ------------------------------------------------------------------ */
+        -:   58:/* strings                                                             */
+        -:   59:/* ------------------------------------------------------------------ */
+        -:   60:
+        -:   61:/* Length-carrying string. n < 0 => payload in flash (PROGMEM), |n| len.
+        -:   62: * own marks whether p references an RC allocation owned by this value;
+        -:   63: * literals and flash strings are borrowed and have own == 0. */
+        -:   64:typedef struct {
+        -:   65:    const char *p;
+        -:   66:    int32_t     n;
+        -:   67:    uint8_t     own;
+        -:   68:} SkinkStr;
+        -:   69:
+        -:   70:/* Length of a string regardless of RAM/flash residency. */
+function skink_str_len_safe called 1 returned 100% blocks executed 100%
+        1:   71:static inline int32_t skink_str_len_safe(SkinkStr s) {
+        1:   72:    return s.n < 0 ? -s.n : s.n;
+        -:   73:}
+        -:   74:
+        -:   75:/* Read one byte, abstracting RAM vs flash storage. Bounds are NOT
+        -:   76: * checked here; use skink_str_char_at for checked access. */
+function skink_str_peek called 4 returned 100% blocks executed 100%
+        4:   77:static inline int8_t skink_str_peek(SkinkStr s, int32_t i) {
+        -:   78:#ifdef __AVR__
+        -:   79:    if (s.n < 0) {
+        -:   80:        return (int8_t)pgm_read_byte((const uint8_t *)s.p + (uint16_t)i);
+        -:   81:    }
+        -:   82:#endif
+        4:   83:    return (int8_t)s.p[i];
+        -:   84:}
+        -:   85:
+        -:   86:SkinkStr skink_str_lit(const char *p, int32_t n);      /* RAM literal     */
+        -:   87:SkinkStr skink_str_lit_pgm(const char *p, int32_t n);  /* flash literal   */
+        -:   88:/* Concatenate two strings into a freshly allocated owned copy. */
+        -:   89:SkinkStr skink_str_concat(SkinkStr a, SkinkStr b);
+        -:   90:/* Logical byte length of a string (RAM or flash). */
+        -:   91:int32_t  skink_str_len(SkinkStr s);
+        -:   92:/* Decimal-format a 32-bit integer into an owned RAM string. */
+        -:   93:SkinkStr skink_itoa(int32_t v);
+        -:   94:/* Decimal-format a 64-bit integer into an owned RAM string. */
+        -:   95:SkinkStr skink_itoa64(int64_t v);
+        -:   96:/* Content equality of two strings; returns 1 for equal, 0 otherwise. */
+        -:   97:int32_t  skink_str_eq(SkinkStr a, SkinkStr b);
+        -:   98:/* Owned substring copy of s[start:end]; out-of-range ends are clamped. */
+        -:   99:SkinkStr skink_str_sub(SkinkStr s, int32_t start, int32_t end);
+        -:  100:SkinkStr skink_str_char(SkinkStr s, int32_t i);        /* 1-byte substr   */
+        -:  101:int32_t  skink_str_char_at(SkinkStr s, int32_t i);     /* checked byte    */
+        -:  102:
+        -:  103:/* Ownership helpers. Borrowed values (literals/flash) are returned
+        -:  104: * unchanged; owned RC payloads are retained/released through the memory
+        -:  105: * ABI. skink_str_assign is alias-safe: it retains the new value before
+        -:  106: * releasing the destination's old value. */
+        -:  107:/* Retain s's owned payload (if any) and return s unchanged. */
+        -:  108:SkinkStr skink_str_retain(SkinkStr s);
+        -:  109:/* Release s's owned payload (if any); borrowed strings are no-ops. */
+        -:  110:void     skink_str_release(SkinkStr s);
+        -:  111:/* Assign src into *dst with retain-before-release aliasing safety. */
+        -:  112:SkinkStr skink_str_assign(SkinkStr *dst, SkinkStr src);
+        -:  113:/* Assign src into *dst consuming src's existing ownership (no retain). */
+        -:  114:SkinkStr skink_str_move_assign(SkinkStr *dst, SkinkStr src);
+        -:  115:
+        -:  116:/* ------------------------------------------------------------------ */
+        -:  117:/* printing (routed through the platform skink_out_byte hook)          */
+        -:  118:/* ------------------------------------------------------------------ */
+        -:  119:
+        -:  120:/* Print a string byte-wise (flash-aware). */
+        -:  121:void skink_print_str(SkinkStr s);
+        -:  122:/* Print a signed 32-bit integer in decimal. */
+        -:  123:void skink_print_i32(int32_t v);
+        -:  124:/* Print a signed 64-bit integer in decimal. */
+        -:  125:void skink_print_i64(int64_t v);
+        -:  126:/* Print an unsigned 32-bit integer in decimal. */
+        -:  127:void skink_print_u32(uint32_t v);
+        -:  128:/* Print an unsigned 64-bit integer in decimal. */
+        -:  129:void skink_print_u64(uint64_t v);
+        -:  130:/* Print a boolean as "true" or "false". */
+        -:  131:void skink_print_bool(int32_t v);
+        -:  132:/* Print a single newline byte. */
+        -:  133:void skink_print_nl(void);
+        -:  134:
+        -:  135:/* ------------------------------------------------------------------ */
+        -:  136:/* memory — small header-tagged reference-counted allocator. Generated */
+        -:  137:/* code uses the retain/release helpers rather than touching headers.  */
+        -:  138:/* ------------------------------------------------------------------ */
+        -:  139:
+        -:  140:/* Allocate a zeroed-reference-count (rc=1) payload of `bytes` bytes;
+        -:  141: * allocation failure is fatal. */
+        -:  142:void  *skink_rc_alloc(size_t bytes);
+        -:  143:/* Free a payload expected to have at most one reference. */
+        -:  144:void   skink_rc_free(void *p);
+        -:  145:/* Increment the reference count of p (NULL-safe); returns p. */
+        -:  146:void  *skink_rc_retain(void *p);
+        -:  147:/* Decrement the reference count of p, freeing it at zero. */
+        -:  148:void   skink_rc_release(void *p);
+        -:  149:/* Live-allocation count; used by host regression tests as a leak oracle. */
+        -:  150:int32_t skink_rc_live(void);
+        -:  151:
+        -:  152:/* ------------------------------------------------------------------ */
+        -:  153:/* panic                                                               */
+        -:  154:/* ------------------------------------------------------------------ */
+        -:  155:
+        -:  156:/* Report "panic: <msg>" for a Skink string and halt; never returns. */
+        -:  157:void skink_panic(SkinkStr msg) __attribute__((noreturn));
+        -:  158:/* Report "panic: <msg>" for a C string and halt; never returns. */
+        -:  159:void skink_panic_cstr(const char *msg) __attribute__((noreturn));
+        -:  160:
+        -:  161:/* ------------------------------------------------------------------ */
+        -:  162:/* board hooks — implemented per-board (runtime/board) or per-arch     */
+        -:  163:/* ------------------------------------------------------------------ */
+        -:  164:
+        -:  165:/* One-time board startup: timing base, console UART, interrupts on. */
+        -:  166:void     skink_board_init(void);
+        -:  167:/* Busy-wait at least `ms` milliseconds. */
+        -:  168:void     skink_delay_ms(uint32_t ms);
+        -:  169:/* Busy-wait at least `us` microseconds. */
+        -:  170:void     skink_delay_us(uint32_t us);
+        -:  171:/* Milliseconds since board init (timer-driven on AVR). */
+        -:  172:int64_t  skink_millis(void);
+        -:  173:/* Microseconds since board init (timer-driven on AVR). */
+        -:  174:int64_t  skink_micros(void);
+        -:  175:
+        -:  176:/* gpio: pin numbering is the Arduino-style logical number; the mapping
+        -:  177: * to MCU ports lives in the arch/board pin tables. mode: 0=in,1=out,
+        -:  178: * 2=in-pullup. */
+        -:  179:void    skink_pin_mode(int32_t pin, int32_t mode);
+        -:  180:void    skink_pin_write(int32_t pin, int32_t v);
+        -:  181:int32_t skink_pin_read(int32_t pin);
+        -:  182:
+        -:  183:/* uart0 */
+        -:  184:/* Initialise UART0 at `baud` bits/s (8N1), RX interrupt-driven. */
+        -:  185:void    skink_uart_init(int32_t baud);
+        -:  186:/* Blocking write of one byte to UART0 TX. */
+        -:  187:void    skink_uart_write_byte(int32_t b);
+        -:  188:int32_t skink_uart_read_byte(void);   /* -1 when empty */
+        -:  189:/* Count of bytes waiting in the RX ring buffer. */
+        -:  190:int32_t skink_uart_available(void);
+        -:  191:
+        -:  192:/* ------------------------------------------------------------------ */
+        -:  193:/* platform hooks — implemented by each arch, used by the core.        */
+        -:  194:/* Not normally called by generated code directly.                     */
+        -:  195:/* ------------------------------------------------------------------ */
+        -:  196:
+        -:  197:/* Emit one raw output byte (stdout on host, UART0 TX on AVR). */
+        -:  198:void  skink_out_byte(uint8_t b);
+        -:  199:/* Raw memory allocation backing the RC layer; never returns NULL
+        -:  200: * for a request the platform can satisfy (the core panics otherwise). */
+        -:  201:void *skink_platform_alloc(size_t n);
+        -:  202:/* Raw memory free backing the RC layer; may be a no-op. */
+        -:  203:void  skink_platform_free(void *p);
+        -:  204:/* Stop the world after a panic; never returns. */
+        -:  205:void  skink_platform_halt(void) __attribute__((noreturn));
+        -:  206:
+        -:  207:/* ------------------------------------------------------------------ */
+        -:  208:/* forward-looking ABI (slices / maps / ARC) — declarations only,      */
+        -:  209:/* intentionally NOT implemented yet.                                  */
+        -:  210:/* ------------------------------------------------------------------ */
+        -:  211:
+        -:  212:/* Length/capacity slice header for the future slice ABI. */
+        -:  213:typedef struct {
+        -:  214:    void   *data;
+        -:  215:    int32_t len;
+        -:  216:    int32_t cap;
+        -:  217:    int32_t esz;   /* element size in bytes */
+        -:  218:} SkinkSlice;
+        -:  219:
+        -:  220:#endif /* SKINK_RT_H */

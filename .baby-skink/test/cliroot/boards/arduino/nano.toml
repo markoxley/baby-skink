@@ -1,0 +1,42 @@
+# Arduino Nano — ATmega328P board profile.
+# Inherits the avr/atmega328p MCU profile; overrides only Nano-specific
+# metadata (extra two ADC channels vs. the Uno, different flash baud).
+
+[identity]
+name = "nano"
+extends = "avr/atmega328p"
+mcu = "atmega328p"
+arch = "avr"
+family = "arduino"
+vendor = "Arduino"
+
+[peripherals]
+# Nano exposes the full 8-channel ADC, but A6/A7 are analog-only and are
+# not part of the digital GPIO space implemented by the AVR runtime.
+gpio_count = 20
+digital_pin_count = 14
+analog_pin_count = 8
+adc_channels = 8
+onboard_led_pin = 13
+
+[artifact]
+# Same core runtime as the Uno, but Nano gets its own board-init translation
+# unit so Nano-specific channel/pin behavior has a clean home.
+runtime_sources = [
+    "runtime/core/skink_str.c",
+    "runtime/core/skink_print.c",
+    "runtime/core/skink_mem.c",
+    "runtime/core/skink_panic.c",
+    "runtime/arch/avr/avr_uart.c",
+    "runtime/arch/avr/avr_gpio.c",
+    "runtime/arch/avr/avr_time.c",
+    "runtime/arch/avr/avr_mem.c",
+    "runtime/board/nano.c",
+]
+
+[flash]
+# Nano (new bootloader) uses the arduino protocol at 115200 baud;
+# older Nanos need -b 57600, which users can set via a custom command.
+tool = "avrdude"
+command = "avrdude -c arduino -p atmega328p -P $PORT -b 115200 -U flash:w:$ARTIFACT:i"
+port = ""

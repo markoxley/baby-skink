@@ -1,0 +1,24 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/if_expression.skink
+// Purpose: Compile-fail fixture: block-form if expressions are canonical Skink value expressions, but baby-skink only lowers statement-form if and must report "if expressions is not yet implemented in the C emitter" rather than guessing branch value lifetime or type coercion.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Both branches yield int, so the canonical checker accepts the program and
+// the expected failure is strictly in the baby-skink C emitter.
+module main
+
+// main binds the value of a canonical if expression; the compile failure
+// occurs at that expression.
+fn main() {
+    x := if true { 1 } else { 2 }
+    println(x)
+}

@@ -1,0 +1,28 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/until.skink
+// Purpose: Regression test for lowering Skink until loops to inverted C while loops.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for lowering Skink until loops to inverted C while loops.
+module main
+
+import "std/io"
+
+// main runs an until loop and checks the inverted-condition loop count.
+fn main() -> int {
+    i := 0
+    until i >= 4 {
+        i += 1
+    }
+    io.PrintLine("i=" + io.Itoa(i))
+    return 0
+}

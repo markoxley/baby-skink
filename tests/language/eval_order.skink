@@ -1,0 +1,45 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/eval_order.skink
+// Purpose: Regression test for deterministic left-to-right evaluation of nested calls after expression temporary hoisting in the C emitter.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for deterministic left-to-right evaluation of nested calls
+// after expression temporary hoisting in the C emitter.
+module main
+
+import "std/io"
+
+var order = 0
+
+// mark records x in the global evaluation-order trace and returns it.
+fn mark(x: int) -> int {
+    order = order * 10 + x
+    return x
+}
+
+// take3 sums its arguments; used to observe argument evaluation order.
+fn take3(a: int, b: int, c: int) -> int {
+    return a + b + c
+}
+
+// main asserts that nested argument expressions evaluate left-to-right
+// (trace 1234) and produce the correct sum.
+fn main() -> int {
+    order = 0
+    total := take3(mark(1), mark(2) + mark(3), mark(4))
+    if order != 1234 || total != 10 {
+        io.PrintLine("bad-order")
+        return 1
+    }
+    io.PrintLine("order-ok")
+    return 0
+}

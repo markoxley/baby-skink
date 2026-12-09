@@ -1,0 +1,90 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/methods.skink
+// Purpose: Regression test for value and pointer receiver struct methods, including ownership of strings stored in method receivers.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for value and pointer receiver struct methods, including
+// ownership of strings stored in method receivers.
+module main
+
+import "std/io"
+import "std/str"
+
+extern fn skink_rc_live() -> int
+
+// Counter exercises pointer-receiver mutation, value-receiver reads, and
+// method-to-method calls.
+struct Counter {
+    value: int
+
+    fn Add(self: *Counter, n: int) {
+        self.value += n
+    }
+
+    fn Value(self: Counter) -> int {
+        return self.value
+    }
+
+    fn Bump(self: *Counter) {
+        self.Add(1)
+    }
+}
+
+// Label exercises ownership of strings stored through pointer-receiver
+// methods and read back through value receivers.
+struct Label {
+    text: string
+
+    fn Set(self: *Label, s: string) {
+        self.text = s
+    }
+
+    fn Text(self: Label) -> string {
+        return self.text
+    }
+}
+
+// CounterBox tests method calls reached through a nested struct field.
+struct CounterBox {
+    counter: Counter
+}
+
+// exercise runs the method-call scenarios and returns non-zero on mismatch.
+fn exercise() -> int {
+    c := Counter{value: 1}
+    c.Add(2)
+    c.Bump()
+    box := CounterBox{counter: c}
+    box.counter.Add(1)
+    if box.counter.Value() != 5 || c.Value() != 4 {
+        io.PrintLine("bad-method")
+        return 1
+    }
+
+    l := Label{text: str.Concat("he", "llo")}
+    l.Set(str.Concat("me", "thod"))
+    io.PrintLine(l.Text())
+    return 0
+}
+
+// main runs the exercise and fails if any receiver-owned string leaks.
+fn main() -> int {
+    if exercise() != 0 {
+        return 1
+    }
+    if skink_rc_live() != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("methods-ok")
+    return 0
+}

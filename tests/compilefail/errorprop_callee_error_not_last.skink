@@ -1,0 +1,36 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/errorprop_callee_error_not_last.skink
+// Purpose: Compile-fail fixture: the ? operator requires the callee's final return to be error-like; when errors.Error appears before int instead, the shared canonical checker must reject the call with "? requires the callee to return an error as the last value, got int" before emitter lowering.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The callee is multi-return and the enclosing function correctly returns
+// errors.Error, isolating the error-not-final callee shape.
+module main
+
+import "std/errors"
+
+// pair deliberately returns errors.Error before int rather than as the
+// final value, making it an invalid callee for the ? operator.
+fn pair() -> (errors.Error, int) {
+    return errors.None(), 1
+}
+
+// usePair applies ? to pair, whose error return is not last; the checker
+// rejection occurs here.
+fn usePair() -> errors.Error {
+    pair()?
+    return errors.None()
+}
+
+// main is empty; the compile failure occurs in usePair.
+fn main() {
+}

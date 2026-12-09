@@ -1,0 +1,27 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/set_membership.skink
+// Purpose: Compile-fail fixture: the canonical `in` operator is valid for set membership, but baby-skink has no C99 lowering for set types or membership tests and must report "set membership is not yet implemented in the C emitter".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Canonical Skink accepts this program with -check; the nil set keeps the
+// fixture focused on the membership operator rather than set construction.
+module main
+
+var xs set<int>
+
+// main tests membership in a canonically valid set value. The compile failure
+// occurs at the `in` expression because membership lowering is unsupported.
+fn main() {
+    if 2 in xs {
+        println("member")
+    }
+}

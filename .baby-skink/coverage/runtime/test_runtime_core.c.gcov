@@ -1,0 +1,1567 @@
+        -:    0:Source:/home/mark/Projects/skink-lang/tools/baby-skink/tests/runtime/test_runtime_core.c
+        -:    0:Graph:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/test_runtime_core.gcno
+        -:    0:Data:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/test_runtime_core.gcda
+        -:    0:Runs:11
+        -:    1:/* Copyright 2026 Mark Oxley. All rights reserved.
+        -:    2: *
+        -:    3: * Project: baby-skink — MCU-targeting Skink compiler: reuses the
+        -:    4: *          canonical Skink resolver and type checker, lowers checked
+        -:    5: *          programs to portable C99, and links them with this modular
+        -:    6: *          board-specific runtime through the target's vendor toolchain.
+        -:    7: *
+        -:    8: * File:    tests/runtime/test_runtime_core.c
+        -:    9: * Purpose: Host unit tests for the portable baby-skink runtime core.
+        -:   10: *          Links directly against runtime/core/skink_str.c,
+        -:   11: *          skink_print.c, skink_mem.c, skink_panic.c and the host
+        -:   12: *          platform layer host.c, and exercises the string, integer
+        -:   13: *          formatting, ownership, reference-counting, printing, timing,
+        -:   14: *          GPIO/UART shim, and panic ABI without any compiler involvement.
+        -:   15: *          Panicking paths run only in short-lived child processes so the
+        -:   16: *          parent test process never executes undefined behaviour.
+        -:   17: * Author:  Mark Oxley
+        -:   18: * Created: 2026
+        -:   19: *
+        -:   20: * SPDX-License-Identifier: MIT
+        -:   21: *
+        -:   22: * See the LICENSE file in the repository root for the full license text.
+        -:   23: *
+        -:   24: * Test style: a tiny CHECK framework counts failures and reports one
+        -:   25: * line per failure with source location; the process exits nonzero if
+        -:   26: * any check failed. skink_rc_live() is used as a leak oracle around
+        -:   27: * every owning operation, and stdout printing is verified with a pipe
+        -:   28: * round-trip through fd redirection.
+        -:   29: */
+        -:   30:/* POSIX feature macro must precede system includes so clockid_t and
+        -:   31: * struct timespec are visible for the linker-wrapped clock hook below. */
+        -:   32:#if !defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 200809L
+        -:   33:#undef _POSIX_C_SOURCE
+        -:   34:#define _POSIX_C_SOURCE 200809L
+        -:   35:#endif
+        -:   36:
+        -:   37:#include "../../runtime/include/skink_rt.h"
+        -:   38:
+        -:   39:#include <stdio.h>
+        -:   40:#include <string.h>
+        -:   41:#include <time.h>
+        -:   42:#include <unistd.h>
+        -:   43:#include <sys/types.h>
+        -:   44:#include <sys/wait.h>
+        -:   45:
+        -:   46:static int checks_run = 0;
+        -:   47:static int checks_failed = 0;
+        -:   48:
+        -:   49:/* Failure-injection switches for the host platform hooks. The test binary
+        -:   50: * is linked with --wrap=malloc/--wrap=clock_gettime so these wrappers are
+        -:   51: * used only inside this test executable; production runtime code continues
+        -:   52: * to call the real libc functions directly. They are volatile because the
+        -:   53: * panicking cases run in forked children and there is no checkpoint/reset
+        -:   54: * protocol across the child exit boundary. */
+        -:   55:static volatile int fail_malloc_once = 0;
+        -:   56:static volatile int fail_clock_once = 0;
+        -:   57:
+        -:   58:extern void *__real_malloc(size_t n);
+        -:   59:extern int __real_clock_gettime(clockid_t clockid, struct timespec *tp);
+        -:   60:
+        -:   61:/* Forward malloc to libc unless a child process has enabled one-shot
+        -:   62: * failure injection for the runtime out-of-memory panic path. */
+function __wrap_malloc called 399 returned 100% blocks executed 100%
+      399:   63:void *__wrap_malloc(size_t n) {
+      399:   64:    if (fail_malloc_once != 0) {
+branch  0 taken 1% (fallthrough)
+branch  1 taken 100%
+        1:   65:        fail_malloc_once = 0;
+        1:   66:        return (void *)0;
+        -:   67:    }
+      398:   68:    return __real_malloc(n);
+call    0 returned 100%
+        -:   69:}
+        -:   70:
+        -:   71:/* Forward clock_gettime to libc unless a child process has enabled one-shot
+        -:   72: * failure injection for the monotonic-clock panic path. */
+function __wrap_clock_gettime called 407 returned 100% blocks executed 100%
+      407:   73:int __wrap_clock_gettime(clockid_t clockid, struct timespec *tp) {
+      407:   74:    if (fail_clock_once != 0) {
+branch  0 taken 1% (fallthrough)
+branch  1 taken 100%
+        1:   75:        fail_clock_once = 0;
+        1:   76:        return -1;
+        -:   77:    }
+      406:   78:    return __real_clock_gettime(clockid, tp);
+call    0 returned 100%
+        -:   79:}
+        -:   80:
+        -:   81:#define CHECK(cond)                                                   \
+        -:   82:    do {                                                              \
+        -:   83:        checks_run++;                                                 \
+        -:   84:        if (!(cond)) {                                                \
+        -:   85:            checks_failed++;                                          \
+        -:   86:            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+        -:   87:        }                                                             \
+        -:   88:    } while (0)
+        -:   89:
+        -:   90:/* Convenience: compare a SkinkStr against a C string's bytes. */
+function str_eq_cstr called 253 returned 100% blocks executed 82%
+      253:   91:static int str_eq_cstr(SkinkStr s, const char *expect) {
+      253:   92:    int32_t n = skink_str_len_safe(s);
+call    0 returned 100%
+      253:   93:    if ((size_t)n != strlen(expect)) {
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+    #####:   94:        return 0;
+        -:   95:    }
+     1837:   96:    for (int32_t i = 0; i < n; i++) {
+branch  0 taken 86%
+branch  1 taken 14% (fallthrough)
+     1584:   97:        if ((char)skink_str_peek(s, i) != expect[i]) {
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+    #####:   98:            return 0;
+        -:   99:        }
+        -:  100:    }
+      253:  101:    return 1;
+        -:  102:}
+        -:  103:
+        -:  104:/* ---- string literals, length, peek -------------------------------- */
+        -:  105:
+function test_literals called 11 returned 100% blocks executed 70%
+       11:  106:static void test_literals(void) {
+       11:  107:    SkinkStr lit = skink_str_lit("hello", 5);
+call    0 returned 100%
+      11*:  108:    CHECK(skink_str_len(lit) == 5);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  109:    CHECK(lit.own == 0u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  110:    CHECK(skink_str_peek(lit, 0) == 'h');
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  111:    CHECK(skink_str_peek(lit, 4) == 'o');
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  112:
+        -:  113:    /* flash literals carry negative length but same logical length */
+       11:  114:    SkinkStr pgm = skink_str_lit_pgm("flash!", 6);
+call    0 returned 100%
+      11*:  115:    CHECK(pgm.n == -6);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  116:    CHECK(skink_str_len(pgm) == 6);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  117:    CHECK(skink_str_len_safe(pgm) == 6);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  118:    CHECK(skink_str_peek(pgm, 0) == 'f');
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  119:    CHECK(skink_str_peek(pgm, 5) == '!');
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  120:    CHECK(pgm.own == 0u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+        -:  121:
+        -:  122:    /* negative length input to lit() is clamped to zero */
+       11:  123:    SkinkStr zero = skink_str_lit("ignored", -3);
+call    0 returned 100%
+      11*:  124:    CHECK(skink_str_len(zero) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  125:
+        -:  126:    /* release of a borrowed string is a harmless no-op */
+       11:  127:    int32_t live_before = skink_rc_live();
+call    0 returned 100%
+       11:  128:    skink_str_release(lit);
+call    0 returned 100%
+       11:  129:    skink_str_release(pgm);
+call    0 returned 100%
+      11*:  130:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  131:}
+        -:  132:
+        -:  133:/* ---- concat -------------------------------------------------------- */
+        -:  134:
+function test_concat called 11 returned 100% blocks executed 75%
+       11:  135:static void test_concat(void) {
+       11:  136:    SkinkStr a = skink_str_lit("foo", 3);
+call    0 returned 100%
+       11:  137:    SkinkStr b = skink_str_lit("bar", 3);
+call    0 returned 100%
+       11:  138:    int32_t live_before = skink_rc_live();
+call    0 returned 100%
+        -:  139:
+       11:  140:    SkinkStr c = skink_str_concat(a, b);
+call    0 returned 100%
+      11*:  141:    CHECK(c.own == 1u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  142:    CHECK(skink_str_len(c) == 6);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  143:    CHECK(str_eq_cstr(c, "foobar"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  144:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  145:
+        -:  146:    /* concat with empty operand still yields content of the other */
+       11:  147:    SkinkStr empty = skink_str_lit("", 0);
+call    0 returned 100%
+       11:  148:    SkinkStr d = skink_str_concat(c, empty);
+call    0 returned 100%
+      11*:  149:    CHECK(str_eq_cstr(d, "foobar"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  150:    skink_str_release(d);
+call    0 returned 100%
+        -:  151:
+        -:  152:    /* empty + empty is the borrowed empty string: no allocation */
+       11:  153:    SkinkStr ee = skink_str_concat(empty, empty);
+call    0 returned 100%
+      11*:  154:    CHECK(skink_str_len(ee) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  155:    CHECK(ee.own == 0u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+        -:  156:
+       11:  157:    skink_str_release(c);
+call    0 returned 100%
+      11*:  158:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  159:}
+        -:  160:
+        -:  161:/* ---- equality ------------------------------------------------------ */
+        -:  162:
+function test_equality called 11 returned 100% blocks executed 78%
+       11:  163:static void test_equality(void) {
+       11:  164:    SkinkStr a = skink_str_lit("same", 4);
+call    0 returned 100%
+       11:  165:    SkinkStr b = skink_str_lit("same", 4);
+call    0 returned 100%
+       11:  166:    SkinkStr c = skink_str_lit("diff", 4);
+call    0 returned 100%
+       11:  167:    SkinkStr d = skink_str_lit("same!", 5);
+call    0 returned 100%
+      11*:  168:    CHECK(skink_str_eq(a, b) == 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  169:    CHECK(skink_str_eq(a, c) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  170:    CHECK(skink_str_eq(a, d) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  171:    CHECK(skink_str_eq(a, a) == 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  172:
+        -:  173:    /* equality is residency-agnostic: RAM vs flash payload compare equal */
+       11:  174:    SkinkStr pgm = skink_str_lit_pgm("same", 4);
+call    0 returned 100%
+      11*:  175:    CHECK(skink_str_eq(a, pgm) == 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  176:
+       11:  177:    SkinkStr owned = skink_str_concat(a, skink_str_lit("", 0));
+call    0 returned 100%
+call    1 returned 100%
+      11*:  178:    CHECK(skink_str_eq(owned, a) == 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  179:    skink_str_release(owned);
+call    0 returned 100%
+       11:  180:}
+        -:  181:
+        -:  182:/* ---- itoa ---------------------------------------------------------- */
+        -:  183:
+function test_itoa called 11 returned 100% blocks executed 80%
+       11:  184:static void test_itoa(void) {
+       11:  185:    int32_t live_before = skink_rc_live();
+call    0 returned 100%
+        -:  186:
+       11:  187:    SkinkStr pos = skink_itoa(12345);
+call    0 returned 100%
+      11*:  188:    CHECK(str_eq_cstr(pos, "12345"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  189:    skink_str_release(pos);
+call    0 returned 100%
+        -:  190:
+       11:  191:    SkinkStr neg = skink_itoa(-6789);
+call    0 returned 100%
+      11*:  192:    CHECK(str_eq_cstr(neg, "-6789"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  193:    skink_str_release(neg);
+call    0 returned 100%
+        -:  194:
+       11:  195:    SkinkStr zero = skink_itoa(0);
+call    0 returned 100%
+      11*:  196:    CHECK(str_eq_cstr(zero, "0"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  197:    skink_str_release(zero);
+call    0 returned 100%
+        -:  198:
+        -:  199:    /* 32-bit extremes */
+       11:  200:    SkinkStr imax = skink_itoa(2147483647);
+call    0 returned 100%
+      11*:  201:    CHECK(str_eq_cstr(imax, "2147483647"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  202:    skink_str_release(imax);
+call    0 returned 100%
+        -:  203:
+       11:  204:    SkinkStr imin = skink_itoa((int32_t)(-2147483647 - 1));
+call    0 returned 100%
+      11*:  205:    CHECK(str_eq_cstr(imin, "-2147483648"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  206:    skink_str_release(imin);
+call    0 returned 100%
+        -:  207:
+        -:  208:    /* 64-bit edges */
+       11:  209:    SkinkStr big = skink_itoa64(9223372036854775807LL);
+call    0 returned 100%
+      11*:  210:    CHECK(str_eq_cstr(big, "9223372036854775807"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  211:    skink_str_release(big);
+call    0 returned 100%
+        -:  212:
+        -:  213:    /* INT64_MIN: -(v+1)+1 widening must avoid UB; defined input only */
+       11:  214:    SkinkStr bign = skink_itoa64((int64_t)(-9223372036854775807LL - 1LL));
+call    0 returned 100%
+      11*:  215:    CHECK(str_eq_cstr(bign, "-9223372036854775808"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  216:    skink_str_release(bign);
+call    0 returned 100%
+        -:  217:
+       11:  218:    SkinkStr z64 = skink_itoa64(0);
+call    0 returned 100%
+      11*:  219:    CHECK(str_eq_cstr(z64, "0"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  220:    skink_str_release(z64);
+call    0 returned 100%
+        -:  221:
+       11:  222:    SkinkStr n64 = skink_itoa64(-1);
+call    0 returned 100%
+      11*:  223:    CHECK(str_eq_cstr(n64, "-1"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  224:    skink_str_release(n64);
+call    0 returned 100%
+        -:  225:
+      11*:  226:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  227:}
+        -:  228:
+        -:  229:/* ---- substring / char / index -------------------------------------- */
+        -:  230:
+function test_substring called 11 returned 100% blocks executed 73%
+       11:  231:static void test_substring(void) {
+       11:  232:    SkinkStr s = skink_str_lit("abcdef", 6);
+call    0 returned 100%
+       11:  233:    int32_t live_before = skink_rc_live();
+call    0 returned 100%
+        -:  234:
+       11:  235:    SkinkStr mid = skink_str_sub(s, 1, 4);
+call    0 returned 100%
+      11*:  236:    CHECK(str_eq_cstr(mid, "bcd"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  237:    CHECK(mid.own == 1u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+       11:  238:    skink_str_release(mid);
+call    0 returned 100%
+        -:  239:
+        -:  240:    /* out-of-range end is clamped */
+       11:  241:    SkinkStr tail = skink_str_sub(s, 4, 99);
+call    0 returned 100%
+      11*:  242:    CHECK(str_eq_cstr(tail, "ef"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  243:    skink_str_release(tail);
+call    0 returned 100%
+        -:  244:
+        -:  245:    /* negative start is clamped to zero; whole-range borrow of a
+        -:  246:     * borrowed source stays borrowed (retain of a literal is a no-op) */
+       11:  247:    SkinkStr whole = skink_str_sub(s, -5, 6);
+call    0 returned 100%
+      11*:  248:    CHECK(str_eq_cstr(whole, "abcdef"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  249:    CHECK(whole.own == 0u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+       11:  250:    skink_str_release(whole);
+call    0 returned 100%
+        -:  251:
+        -:  252:    /* empty range yields the borrowed empty string */
+       11:  253:    SkinkStr none = skink_str_sub(s, 2, 2);
+call    0 returned 100%
+      11*:  254:    CHECK(skink_str_len(none) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  255:    CHECK(none.own == 0u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+        -:  256:
+        -:  257:    /* inverted range collapses to empty */
+       11:  258:    SkinkStr inv = skink_str_sub(s, 5, 2);
+call    0 returned 100%
+      11*:  259:    CHECK(skink_str_len(inv) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  260:
+        -:  261:    /* substring of an owned whole-range string retains the source */
+       11:  262:    SkinkStr owned = skink_str_concat(s, skink_str_lit("", 0));
+call    0 returned 100%
+call    1 returned 100%
+       11:  263:    int32_t live_mid = skink_rc_live();
+call    0 returned 100%
+       11:  264:    SkinkStr alias = skink_str_sub(owned, 0, 6);
+call    0 returned 100%
+      11*:  265:    CHECK(str_eq_cstr(alias, "abcdef"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  266:    CHECK(alias.own == 1u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  267:    CHECK(alias.p == owned.p); /* aliased, not copied */
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  268:    CHECK(skink_rc_live() == live_mid); /* retain, no new allocation */
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  269:    skink_str_release(alias);
+call    0 returned 100%
+      11*:  270:    CHECK(skink_rc_live() == live_mid); /* still held by `owned` */
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  271:    skink_str_release(owned);
+call    0 returned 100%
+        -:  272:
+        -:  273:    /* A whole-range substring of flash-resident data cannot alias RAM
+        -:  274:     * ownership semantics, so it must copy through the flash-aware peek
+        -:  275:     * path into a fresh owned allocation. */
+       11:  276:    SkinkStr pgm_src = skink_str_lit_pgm("flash-range", 11);
+call    0 returned 100%
+       11:  277:    SkinkStr pgm_copy = skink_str_sub(pgm_src, 0, 11);
+call    0 returned 100%
+      11*:  278:    CHECK(str_eq_cstr(pgm_copy, "flash-range"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  279:    CHECK(pgm_copy.own == 1u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  280:    CHECK(pgm_copy.p != pgm_src.p);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+       11:  281:    skink_str_release(pgm_copy);
+call    0 returned 100%
+        -:  282:
+        -:  283:    /* Partial-range copies from owned sources allocate rather than
+        -:  284:     * aliasing, even though their source payload is RAM-resident. */
+       11:  285:    SkinkStr owned_src = skink_str_concat(s, skink_str_lit("zz", 2));
+call    0 returned 100%
+call    1 returned 100%
+       11:  286:    SkinkStr partial = skink_str_sub(owned_src, 2, 5);
+call    0 returned 100%
+      11*:  287:    CHECK(str_eq_cstr(partial, "cde"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  288:    CHECK(partial.own == 1u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  289:    CHECK(partial.p != owned_src.p);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+       11:  290:    skink_str_release(partial);
+call    0 returned 100%
+        -:  291:
+        -:  292:    /* A zero-start partial copy exercises the final non-alias condition in
+        -:  293:     * the whole-range fast path: RAM source and start match, but end does
+        -:  294:     * not. It must copy rather than retain the source allocation. */
+       11:  295:    SkinkStr zero_partial = skink_str_sub(owned_src, 0, 5);
+call    0 returned 100%
+      11*:  296:    CHECK(str_eq_cstr(zero_partial, "abcde"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  297:    CHECK(zero_partial.own == 1u);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  298:    CHECK(zero_partial.p != owned_src.p);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+       11:  299:    skink_str_release(zero_partial);
+call    0 returned 100%
+       11:  300:    skink_str_release(owned_src);
+call    0 returned 100%
+        -:  301:
+        -:  302:    /* char: single-byte substring */
+       11:  303:    SkinkStr ch = skink_str_char(s, 2);
+call    0 returned 100%
+      11*:  304:    CHECK(str_eq_cstr(ch, "c"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  305:    skink_str_release(ch);
+call    0 returned 100%
+        -:  306:
+        -:  307:    /* checked index within range */
+      11*:  308:    CHECK(skink_str_char_at(s, 0) == 'a');
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  309:    CHECK(skink_str_char_at(s, 5) == 'f');
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  310:
+      11*:  311:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  312:}
+        -:  313:
+        -:  314:/* ---- retain / release / assign / move_assign ----------------------- */
+        -:  315:
+function test_ownership called 11 returned 100% blocks executed 74%
+       11:  316:static void test_ownership(void) {
+       11:  317:    SkinkStr lit = skink_str_lit("own", 3);
+call    0 returned 100%
+       11:  318:    int32_t live_before = skink_rc_live();
+call    0 returned 100%
+        -:  319:
+        -:  320:    /* retain of a borrowed literal is a no-op returning the value */
+       11:  321:    SkinkStr r = skink_str_retain(lit);
+call    0 returned 100%
+      11*:  322:    CHECK(r.p == lit.p);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  323:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  324:
+        -:  325:    /* Defensive malformed-value path: a value marked owned but carrying no
+        -:  326:     * payload must retain/release as a no-op instead of dereferencing NULL. */
+        -:  327:    SkinkStr null_owned;
+       11:  328:    null_owned.p = (const char *)0;
+       11:  329:    null_owned.n = 0;
+       11:  330:    null_owned.own = 1u;
+      11*:  331:    CHECK(skink_str_retain(null_owned).p == (const char *)0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  332:    skink_str_release(null_owned);
+call    0 returned 100%
+      11*:  333:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  334:
+        -:  335:    /* owned string: retain increments rc, release decrements */
+       11:  336:    SkinkStr owned = skink_str_concat(lit, skink_str_lit("ed", 2));
+call    0 returned 100%
+call    1 returned 100%
+      11*:  337:    CHECK(str_eq_cstr(owned, "owned"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  338:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  339:
+       11:  340:    SkinkStr copy = skink_str_retain(owned);
+call    0 returned 100%
+      11*:  341:    CHECK(copy.p == owned.p);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  342:    CHECK(skink_rc_live() == live_before + 1); /* shared, not copied */
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  343:    skink_str_release(copy);
+call    0 returned 100%
+      11*:  344:    CHECK(skink_rc_live() == live_before + 1); /* owned still alive */
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  345:
+        -:  346:    /* assign into a destination holding an older owned value */
+       11:  347:    SkinkStr dst = skink_str_concat(lit, skink_str_lit("x", 1));
+call    0 returned 100%
+call    1 returned 100%
+      11*:  348:    CHECK(skink_rc_live() == live_before + 2);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  349:    skink_str_assign(&dst, owned);
+call    0 returned 100%
+      11*:  350:    CHECK(dst.p == owned.p);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  351:    CHECK(str_eq_cstr(dst, "owned"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  352:    CHECK(skink_rc_live() == live_before + 1); /* old dst value freed */
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  353:
+        -:  354:    /* aliasing self-assign must not free the payload: retain-before-
+        -:  355:     * release ordering keeps the object alive throughout */
+       11:  356:    skink_str_assign(&dst, dst);
+call    0 returned 100%
+      11*:  357:    CHECK(str_eq_cstr(dst, "owned"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  358:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  359:
+        -:  360:    /* NULL destinations are tolerated as no-op sinks. Because no owner
+        -:  361:     * receives the value, assign must not retain it; the caller releases
+        -:  362:     * its original ownership exactly once. This guards the leak
+        -:  363:     * regression in the defensive NULL-destination path. */
+       11:  364:    SkinkStr null_src = skink_str_concat(lit, skink_str_lit("n", 1));
+call    0 returned 100%
+call    1 returned 100%
+      11*:  365:    CHECK(skink_rc_live() == live_before + 2);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  366:    CHECK(skink_str_assign((SkinkStr *)0, null_src).p == null_src.p);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  367:    skink_str_release(null_src);
+call    0 returned 100%
+      11*:  368:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  369:    SkinkStr move_null_src = skink_str_concat(lit, skink_str_lit("m", 1));
+call    0 returned 100%
+call    1 returned 100%
+       11:  370:    skink_str_move_assign((SkinkStr *)0, move_null_src);
+call    0 returned 100%
+        -:  371:    /* A NULL move destination consumes nothing, so release the source
+        -:  372:     * explicitly; this documents the narrow no-op contract. */
+       11:  373:    skink_str_release(move_null_src);
+call    0 returned 100%
+      11*:  374:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  375:
+        -:  376:    /* move_assign consumes ownership without retaining */
+       11:  377:    SkinkStr fresh = skink_str_concat(lit, lit); /* "ownown", rc=1 */
+call    0 returned 100%
+       11:  378:    SkinkStr slot = skink_str_lit("", 0);
+call    0 returned 100%
+       11:  379:    skink_str_move_assign(&slot, fresh);
+call    0 returned 100%
+      11*:  380:    CHECK(slot.p == fresh.p);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  381:    CHECK(str_eq_cstr(slot, "ownown"));
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  382:    CHECK(skink_rc_live() == live_before + 2);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  383:
+       11:  384:    skink_str_release(slot);
+call    0 returned 100%
+      11*:  385:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  386:    skink_str_release(dst); /* releases one ref to `owned` */
+call    0 returned 100%
+       11:  387:    skink_str_release(owned);
+call    0 returned 100%
+      11*:  388:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  389:}
+        -:  390:
+        -:  391:/* ---- raw rc allocator ----------------------------------------------- */
+        -:  392:
+function test_rc_alloc called 11 returned 100% blocks executed 73%
+       11:  393:static void test_rc_alloc(void) {
+       11:  394:    int32_t live_before = skink_rc_live();
+call    0 returned 100%
+        -:  395:
+       11:  396:    void *p = skink_rc_alloc(16);
+call    0 returned 100%
+      11*:  397:    CHECK(p != (void *)0);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  398:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  399:
+        -:  400:    /* retain/release balance keeps the allocation live until zero */
+      11*:  401:    CHECK(skink_rc_retain(p) == p);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  402:    CHECK(skink_rc_retain(p) == p);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  403:    skink_rc_release(p);
+call    0 returned 100%
+      11*:  404:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  405:    skink_rc_release(p);
+call    0 returned 100%
+      11*:  406:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  407:    skink_rc_release(p);
+call    0 returned 100%
+      11*:  408:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  409:
+        -:  410:    /* NULL is safe for retain/release/free */
+      11*:  411:    CHECK(skink_rc_retain((void *)0) == (void *)0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  412:    skink_rc_release((void *)0);
+call    0 returned 100%
+       11:  413:    skink_rc_free((void *)0);
+call    0 returned 100%
+      11*:  414:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  415:
+        -:  416:    /* Retain saturates at UINT32_MAX instead of wrapping back to zero.
+        -:  417:     * The header layout is white-box knowledge shared with the release-
+        -:  418:     * of-freed panic test below; the allocation is freed after restoring
+        -:  419:     * the reference count to one. */
+       11:  420:    void *sat = skink_rc_alloc(4);
+call    0 returned 100%
+       11:  421:    uint32_t *sat_rc = (uint32_t *)((char *)sat - 8);
+       11:  422:    *sat_rc = 0xFFFFFFFFu;
+      11*:  423:    CHECK(skink_rc_retain(sat) == sat);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+      11*:  424:    CHECK(*sat_rc == 0xFFFFFFFFu);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+       11:  425:    *sat_rc = 1u;
+       11:  426:    skink_rc_free(sat);
+call    0 returned 100%
+      11*:  427:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  428:
+        -:  429:    /* zero-size request still yields a distinct live allocation */
+       11:  430:    void *z = skink_rc_alloc(0);
+call    0 returned 100%
+      11*:  431:    CHECK(z != (void *)0);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      11*:  432:    CHECK(skink_rc_live() == live_before + 1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  433:    skink_rc_free(z);
+call    0 returned 100%
+      11*:  434:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  435:
+        -:  436:    /* rc_free on a singly-referenced object is legal */
+       11:  437:    void *q = skink_rc_alloc(8);
+call    0 returned 100%
+       11:  438:    skink_rc_free(q);
+call    0 returned 100%
+      11*:  439:    CHECK(skink_rc_live() == live_before);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       11:  440:}
+        -:  441:
+        -:  442:/* ---- printing round-trip through stdout ---------------------------- */
+        -:  443:
+function test_printing called 11 returned 100% blocks executed 80%
+       11:  444:static void test_printing(void) {
+        -:  445:    /* Redirect stdout into a pipe, print through the runtime, restore,
+        -:  446:     * and compare captured bytes. fflush ordering matters because the
+        -:  447:     * runtime writes through stdio. */
+       11:  448:    fflush(stdout);
+call    0 returned 100%
+       11:  449:    int saved = dup(1);
+call    0 returned 100%
+        -:  450:    int pipefd[2];
+       11:  451:    if (saved < 0 || pipe(pipefd) != 0) {
+branch  0 taken 100% (fallthrough)
+branch  1 taken 0%
+call    2 returned 100%
+branch  3 taken 0% (fallthrough)
+branch  4 taken 100%
+    #####:  452:        printf("FAIL: unable to set up stdout capture\n");
+call    0 never executed
+    #####:  453:        checks_run++;
+    #####:  454:        checks_failed++;
+    #####:  455:        return;
+        -:  456:    }
+       11:  457:    if (dup2(pipefd[1], 1) < 0) {
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+    #####:  458:        printf("FAIL: dup2 failed\n");
+call    0 never executed
+    #####:  459:        checks_run++;
+    #####:  460:        checks_failed++;
+    #####:  461:        close(pipefd[0]);
+call    0 never executed
+    #####:  462:        close(pipefd[1]);
+call    0 never executed
+    #####:  463:        close(saved);
+call    0 never executed
+    #####:  464:        return;
+        -:  465:    }
+        -:  466:
+       11:  467:    SkinkStr s = skink_str_lit("abc", 3);
+call    0 returned 100%
+       11:  468:    skink_print_str(s);
+call    0 returned 100%
+       11:  469:    skink_print_nl();
+call    0 returned 100%
+       11:  470:    skink_print_i32(-42);
+call    0 returned 100%
+       11:  471:    skink_print_nl();
+call    0 returned 100%
+       11:  472:    skink_print_i64(123456789012345LL);
+call    0 returned 100%
+       11:  473:    skink_print_nl();
+call    0 returned 100%
+       11:  474:    skink_print_i64((int64_t)(-9223372036854775807LL - 1LL));
+call    0 returned 100%
+       11:  475:    skink_print_nl();
+call    0 returned 100%
+       11:  476:    skink_print_u32(4000000000u);
+call    0 returned 100%
+       11:  477:    skink_print_nl();
+call    0 returned 100%
+       11:  478:    skink_print_u64(18446744073709551615ULL);
+call    0 returned 100%
+       11:  479:    skink_print_nl();
+call    0 returned 100%
+       11:  480:    skink_print_u64(0);
+call    0 returned 100%
+       11:  481:    skink_print_nl();
+call    0 returned 100%
+       11:  482:    skink_print_bool(1);
+call    0 returned 100%
+       11:  483:    skink_print_nl();
+call    0 returned 100%
+       11:  484:    skink_print_bool(0);
+call    0 returned 100%
+       11:  485:    skink_print_nl();
+call    0 returned 100%
+        -:  486:
+       11:  487:    fflush(stdout);
+call    0 returned 100%
+       11:  488:    (void)dup2(saved, 1);
+call    0 returned 100%
+       11:  489:    close(saved);
+call    0 returned 100%
+       11:  490:    close(pipefd[1]);
+call    0 returned 100%
+        -:  491:
+        -:  492:    char buf[256];
+       11:  493:    ssize_t total = 0;
+        -:  494:    ssize_t got;
+       44:  495:    while (total < (ssize_t)sizeof(buf) - 1 &&
+branch  0 taken 100% (fallthrough)
+branch  1 taken 0%
+branch  2 taken 50%
+branch  3 taken 50% (fallthrough)
+       22:  496:           (got = read(pipefd[0], buf + total, (size_t)(sizeof(buf) - 1 - (size_t)total))) > 0) {
+call    0 returned 100%
+       11:  497:        total += got;
+        -:  498:    }
+       11:  499:    close(pipefd[0]);
+call    0 returned 100%
+       11:  500:    buf[total] = '\0';
+        -:  501:
+       11:  502:    const char *expect =
+        -:  503:        "abc\n"
+        -:  504:        "-42\n"
+        -:  505:        "123456789012345\n"
+        -:  506:        "-9223372036854775808\n"
+        -:  507:        "4000000000\n"
+        -:  508:        "18446744073709551615\n"
+        -:  509:        "0\n"
+        -:  510:        "true\n"
+        -:  511:        "false\n";
+      11*:  512:    CHECK(strcmp(buf, expect) == 0);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+       11:  513:    if (strcmp(buf, expect) != 0) {
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+    #####:  514:        printf("captured stdout was: [%s]\n", buf);
+call    0 never executed
+        -:  515:    }
+        -:  516:}
+        -:  517:
+        -:  518:/* ---- panic paths (subprocess-isolated) ------------------------------
+        -:  519: * Every panicking path terminates the process through
+        -:  520: * skink_platform_halt(), so each case runs in a forked child whose
+        -:  521: * stdout is captured through a pipe. The parent checks the exit status
+        -:  522: * and the exact emitted bytes. Any heap corruption or use-after-free
+        -:  523: * implied by the panic scenario is confined to the child, keeping the
+        -:  524: * parent process free of undefined behaviour.
+        -:  525: */
+        -:  526:
+        -:  527:typedef void (*panic_case_fn)(void);
+        -:  528:
+        -:  529:/* Fork a child running fn with stdout redirected into a pipe; verify
+        -:  530: * the child exits with status 1 and emits exactly `expect` bytes. */
+function check_panic_case called 65 returned 85% blocks executed 65%
+       65:  531:static void check_panic_case(const char *name, panic_case_fn fn, const char *expect) {
+       65:  532:    fflush(stdout); /* don't duplicate the parent's buffered output */
+call    0 returned 100%
+        -:  533:    int pipefd[2];
+       65:  534:    if (pipe(pipefd) != 0) {
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+    #####:  535:        checks_run++;
+    #####:  536:        checks_failed++;
+    #####:  537:        printf("FAIL: pipe() failed for %s\n", name);
+call    0 never executed
+    #####:  538:        return;
+        -:  539:    }
+       65:  540:    pid_t pid = fork();
+call    0 returned 100%
+       65:  541:    if (pid < 0) {
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+    #####:  542:        checks_run++;
+    #####:  543:        checks_failed++;
+    #####:  544:        printf("FAIL: fork() failed for %s\n", name);
+call    0 never executed
+    #####:  545:        close(pipefd[0]);
+call    0 never executed
+    #####:  546:        close(pipefd[1]);
+call    0 never executed
+    #####:  547:        return;
+        -:  548:    }
+       65:  549:    if (pid == 0) {
+branch  0 taken 15% (fallthrough)
+branch  1 taken 85%
+        -:  550:        /* child: stdout goes into the pipe; run the panicking case */
+       10:  551:        close(pipefd[0]);
+call    0 returned 100%
+       10:  552:        if (dup2(pipefd[1], 1) < 0) {
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+    #####:  553:            _exit(98);
+call    0 never executed
+        -:  554:        }
+       10:  555:        close(pipefd[1]);
+call    0 returned 100%
+       10:  556:        fn();
+call    0 returned 0%
+        -:  557:        /* reaching here means the panic path returned — impossible if
+        -:  558:         * the runtime contract holds */
+    #####:  559:        _exit(99);
+call    0 never executed
+        -:  560:    }
+       55:  561:    close(pipefd[1]);
+call    0 returned 100%
+        -:  562:
+        -:  563:    char buf[512];
+       55:  564:    size_t total = 0;
+        -:  565:    ssize_t got;
+      220:  566:    while (total < sizeof(buf) - 1 &&
+branch  0 taken 100% (fallthrough)
+branch  1 taken 0%
+branch  2 taken 50%
+branch  3 taken 50% (fallthrough)
+      110:  567:           (got = read(pipefd[0], buf + total, sizeof(buf) - 1 - total)) > 0) {
+call    0 returned 100%
+       55:  568:        total += (size_t)got;
+        -:  569:    }
+       55:  570:    close(pipefd[0]);
+call    0 returned 100%
+       55:  571:    buf[total] = '\0';
+        -:  572:
+       55:  573:    int status = 0;
+       55:  574:    if (waitpid(pid, &status, 0) < 0) {
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+    #####:  575:        checks_run++;
+    #####:  576:        checks_failed++;
+    #####:  577:        printf("FAIL: waitpid() failed for %s\n", name);
+call    0 never executed
+    #####:  578:        return;
+        -:  579:    }
+       55:  580:    checks_run++;
+       55:  581:    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 1)) {
+branch  0 taken 100% (fallthrough)
+branch  1 taken 0%
+branch  2 taken 0% (fallthrough)
+branch  3 taken 100%
+    #####:  582:        checks_failed++;
+    #####:  583:        printf("FAIL %s:%d: %s exit status (raw status %d)\n",
+call    0 never executed
+        -:  584:               __FILE__, __LINE__, name, status);
+        -:  585:    }
+      55*:  586:    CHECK(strcmp(buf, expect) == 0);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+       55:  587:    if (strcmp(buf, expect) != 0) {
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+    #####:  588:        printf("  %s output was: [%s], expected [%s]\n", name, buf, expect);
+call    0 never executed
+        -:  589:    }
+        -:  590:}
+        -:  591:
+        -:  592:/* Panic with a Skink string message. */
+function panic_str_case called 1 returned 0% blocks executed 100%
+        1:  593:static void panic_str_case(void) {
+        1:  594:    skink_panic(skink_str_lit("boom", 4));
+call    0 returned 100%
+        -:  595:}
+        -:  596:
+        -:  597:/* Panic with a C string message. */
+function panic_cstr_case called 1 returned 0% blocks executed 100%
+        1:  598:static void panic_cstr_case(void) {
+        1:  599:    skink_panic_cstr("cstr boom");
+        -:  600:}
+        -:  601:
+        -:  602:/* Checked string index out of range panics. */
+function panic_index_case called 1 returned 0% blocks executed 100%
+        1:  603:static void panic_index_case(void) {
+        1:  604:    SkinkStr s = skink_str_lit("abc", 3);
+call    0 returned 100%
+        1:  605:    (void)skink_str_char_at(s, 3); /* valid range is [0,3) */
+call    0 returned 0%
+    #####:  606:}
+        -:  607:
+        -:  608:/* Freeing a still-shared object is a compiler bug: loud panic. */
+function panic_rc_free_shared_case called 1 returned 0% blocks executed 100%
+        1:  609:static void panic_rc_free_shared_case(void) {
+        1:  610:    void *p = skink_rc_alloc(8);
+call    0 returned 100%
+        1:  611:    (void)skink_rc_retain(p); /* rc now 2 */
+call    0 returned 100%
+        1:  612:    skink_rc_free(p);         /* must panic before touching the heap */
+call    0 returned 0%
+    #####:  613:}
+        -:  614:
+        -:  615:/* Releasing an object whose reference count has already dropped to
+        -:  616: * zero panics. Truly freeing the object first would make the second
+        -:  617: * release a use-after-free whose outcome depends on allocator internals
+        -:  618: * (glibc safe-linking writes nonzero metadata over the header), so
+        -:  619: * instead the child zeroes the refcount word of the still-allocated
+        -:  620: * header — the same logical state the release-of-freed check guards —
+        -:  621: * keeping every access inside live, owned memory. The header layout
+        -:  622: * (rc as the first uint32 immediately before the payload) is white-box
+        -:  623: * knowledge shared with runtime/core/skink_mem.c. The allocation leaks
+        -:  624: * with the child's exit, which is harmless. */
+function panic_release_freed_case called 1 returned 0% blocks executed 100%
+        1:  625:static void panic_release_freed_case(void) {
+        1:  626:    void *p = skink_rc_alloc(8);
+call    0 returned 100%
+        1:  627:    uint32_t *hdr_rc = (uint32_t *)((char *)p - 8);
+        1:  628:    *hdr_rc = 0u;             /* simulate the freed state, memory live */
+        1:  629:    skink_rc_release(p);      /* release of "freed" object: panic */
+call    0 returned 0%
+    #####:  630:}
+        -:  631:
+        -:  632:/* Negative checked string indices panic before any byte is read. */
+function panic_negative_index_case called 1 returned 0% blocks executed 100%
+        1:  633:static void panic_negative_index_case(void) {
+        1:  634:    SkinkStr s = skink_str_lit("abc", 3);
+call    0 returned 100%
+        1:  635:    (void)skink_str_char_at(s, -1);
+call    0 returned 0%
+    #####:  636:}
+        -:  637:
+        -:  638:/* Concatenating lengths whose sum exceeds int32 range panics without
+        -:  639: * allocating; the huge length is metadata only, so this is cheap. */
+function panic_concat_overflow_case called 1 returned 0% blocks executed 100%
+        1:  640:static void panic_concat_overflow_case(void) {
+        1:  641:    SkinkStr huge = skink_str_lit("x", 2147483647);
+call    0 returned 100%
+        1:  642:    SkinkStr one = skink_str_lit("y", 1);
+call    0 returned 100%
+        1:  643:    (void)skink_str_concat(huge, one);
+call    0 returned 0%
+    #####:  644:}
+        -:  645:
+        -:  646:/* Allocation sizes above the runtime's 32-bit payload limit panic
+        -:  647: * before the platform allocator is invoked. */
+function panic_alloc_overflow_case called 1 returned 0% blocks executed 100%
+        1:  648:static void panic_alloc_overflow_case(void) {
+        1:  649:    (void)skink_rc_alloc((size_t)0x100000000u);
+call    0 returned 0%
+    #####:  650:}
+        -:  651:
+        -:  652:/* A malloc failure inside the platform allocation hook is fatal. The
+        -:  653: * one-shot wrapper confines the failure to this allocation in this child. */
+function panic_out_of_memory_case called 1 returned 0% blocks executed 100%
+        1:  654:static void panic_out_of_memory_case(void) {
+        1:  655:    fail_malloc_once = 1;
+        1:  656:    (void)skink_rc_alloc(8);
+call    0 returned 0%
+    #####:  657:}
+        -:  658:
+        -:  659:/* A monotonic-clock failure is fatal because timing-dependent firmware
+        -:  660: * cannot continue with silently zero or non-monotonic time. */
+function panic_clock_failure_case called 1 returned 0% blocks executed 100%
+        1:  661:static void panic_clock_failure_case(void) {
+        1:  662:    fail_clock_once = 1;
+        1:  663:    (void)skink_millis();
+call    0 returned 0%
+    #####:  664:}
+        -:  665:
+function test_panics called 11 returned 9% blocks executed 100%
+       11:  666:static void test_panics(void) {
+       11:  667:    check_panic_case("skink_panic", panic_str_case, "panic: boom\n");
+call    0 returned 91%
+       10:  668:    check_panic_case("skink_panic_cstr", panic_cstr_case, "panic: cstr boom\n");
+call    0 returned 90%
+        9:  669:    check_panic_case("string-index", panic_index_case,
+call    0 returned 89%
+        -:  670:                     "panic: skink: string index out of range\n");
+        8:  671:    check_panic_case("string-negative-index", panic_negative_index_case,
+call    0 returned 88%
+        -:  672:                     "panic: skink: string index out of range\n");
+        7:  673:    check_panic_case("concat-overflow", panic_concat_overflow_case,
+call    0 returned 86%
+        -:  674:                     "panic: skink: string concatenation length overflow\n");
+        6:  675:    check_panic_case("alloc-overflow", panic_alloc_overflow_case,
+call    0 returned 83%
+        -:  676:                     "panic: skink: allocation size overflow\n");
+        5:  677:    check_panic_case("out-of-memory", panic_out_of_memory_case,
+call    0 returned 80%
+        -:  678:                     "panic: skink: out of memory\n");
+        4:  679:    check_panic_case("clock-failure", panic_clock_failure_case,
+call    0 returned 75%
+        -:  680:                     "panic: skink: clock_gettime failed\n");
+        3:  681:    check_panic_case("rc-free-shared", panic_rc_free_shared_case,
+call    0 returned 67%
+        -:  682:                     "panic: skink: rc_free on shared object\n");
+        2:  683:    check_panic_case("release-freed", panic_release_freed_case,
+call    0 returned 50%
+        -:  684:                     "panic: skink: release of freed object\n");
+        1:  685:}
+        -:  686:
+        -:  687:/* ---- host gpio/uart shims ------------------------------------------ */
+        -:  688:
+function test_host_shims called 1 returned 100% blocks executed 72%
+        1:  689:static void test_host_shims(void) {
+        -:  690:    /* The host board-init hook is intentionally a no-op, but generated
+        -:  691:     * programs call it unconditionally, so exercise that ABI path. */
+        1:  692:    skink_board_init();
+call    0 returned 100%
+        -:  693:
+        -:  694:    /* gpio shims are deterministic no-ops / constant reads */
+        1:  695:    skink_pin_mode(13, 1);
+call    0 returned 100%
+        1:  696:    skink_pin_write(13, 1);
+call    0 returned 100%
+        1:  697:    skink_pin_write(13, 0);
+call    0 returned 100%
+       1*:  698:    CHECK(skink_pin_read(13) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       1*:  699:    CHECK(skink_pin_read(0) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       1*:  700:    CHECK(skink_pin_read(-1) == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  701:
+        -:  702:    /* uart input shims report a permanently empty RX stream */
+        1:  703:    skink_uart_init(115200);
+call    0 returned 100%
+       1*:  704:    CHECK(skink_uart_available() == 0);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+       1*:  705:    CHECK(skink_uart_read_byte() == -1);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  706:
+        -:  707:    /* uart write shim forwards only the low byte to stdout */
+        1:  708:    fflush(stdout);
+call    0 returned 100%
+        1:  709:    int saved = dup(1);
+call    0 returned 100%
+        -:  710:    int pipefd[2];
+        1:  711:    if (saved < 0 || pipe(pipefd) != 0) {
+branch  0 taken 100% (fallthrough)
+branch  1 taken 0%
+call    2 returned 100%
+branch  3 taken 0% (fallthrough)
+branch  4 taken 100%
+    #####:  712:        printf("FAIL: unable to set up stdout capture\n");
+call    0 never executed
+    #####:  713:        checks_run++;
+    #####:  714:        checks_failed++;
+    #####:  715:        return;
+        -:  716:    }
+        1:  717:    if (dup2(pipefd[1], 1) < 0) {
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+    #####:  718:        printf("FAIL: dup2 failed\n");
+call    0 never executed
+    #####:  719:        checks_run++;
+    #####:  720:        checks_failed++;
+    #####:  721:        close(pipefd[0]);
+call    0 never executed
+    #####:  722:        close(pipefd[1]);
+call    0 never executed
+    #####:  723:        close(saved);
+call    0 never executed
+    #####:  724:        return;
+        -:  725:    }
+        -:  726:
+        1:  727:    skink_uart_write_byte(0x100 + 'A'); /* high bits masked off */
+call    0 returned 100%
+        1:  728:    skink_uart_write_byte(0x300 + 'B');
+call    0 returned 100%
+        1:  729:    skink_uart_write_byte('C');
+call    0 returned 100%
+        -:  730:
+        1:  731:    fflush(stdout);
+call    0 returned 100%
+        1:  732:    (void)dup2(saved, 1);
+call    0 returned 100%
+        1:  733:    close(saved);
+call    0 returned 100%
+        1:  734:    close(pipefd[1]);
+call    0 returned 100%
+        -:  735:
+        -:  736:    char buf[8];
+        1:  737:    ssize_t total = 0;
+        -:  738:    ssize_t got;
+        4:  739:    while (total < (ssize_t)sizeof(buf) - 1 &&
+branch  0 taken 100% (fallthrough)
+branch  1 taken 0%
+branch  2 taken 50%
+branch  3 taken 50% (fallthrough)
+        2:  740:           (got = read(pipefd[0], buf + total, (size_t)(sizeof(buf) - 1 - (size_t)total))) > 0) {
+call    0 returned 100%
+        1:  741:        total += got;
+        -:  742:    }
+        1:  743:    close(pipefd[0]);
+call    0 returned 100%
+        1:  744:    buf[total] = '\0';
+        -:  745:
+       1*:  746:    CHECK(strcmp(buf, "ABC") == 0);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+        1:  747:    if (strcmp(buf, "ABC") != 0) {
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+    #####:  748:        printf("uart capture was: [%s]\n", buf);
+call    0 never executed
+        -:  749:    }
+        -:  750:}
+        -:  751:
+        -:  752:/* ---- host timing hooks ---------------------------------------------- */
+        -:  753:
+function test_timing called 1 returned 100% blocks executed 79%
+        1:  754:static void test_timing(void) {
+        -:  755:    /* millis/micros are nondecreasing across a busy sample loop */
+        1:  756:    int64_t prev_ms = skink_millis();
+call    0 returned 100%
+        1:  757:    int64_t prev_us = skink_micros();
+call    0 returned 100%
+       1*:  758:    CHECK(prev_us >= prev_ms * 1000LL - 1000LL); /* sane relationship */
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      201:  759:    for (int i = 0; i < 200; i++) {
+branch  0 taken 100%
+branch  1 taken 1% (fallthrough)
+      200:  760:        int64_t ms = skink_millis();
+call    0 returned 100%
+      200:  761:        int64_t us = skink_micros();
+call    0 returned 100%
+     200*:  762:        CHECK(ms >= prev_ms);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+     200*:  763:        CHECK(us >= prev_us);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+      200:  764:        prev_ms = ms;
+      200:  765:        prev_us = us;
+        -:  766:    }
+        -:  767:
+        -:  768:    /* a real delay must advance the monotonic millisecond clock */
+        1:  769:    int64_t before = skink_millis();
+call    0 returned 100%
+        1:  770:    skink_delay_ms(2);
+call    0 returned 100%
+        1:  771:    int64_t after = skink_millis();
+call    0 returned 100%
+       1*:  772:    CHECK(after >= before + 1);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+        -:  773:
+        -:  774:    /* microsecond delay keeps micros nondecreasing too */
+        1:  775:    int64_t ub = skink_micros();
+call    0 returned 100%
+        1:  776:    skink_delay_us(500);
+call    0 returned 100%
+        1:  777:    int64_t ua = skink_micros();
+call    0 returned 100%
+       1*:  778:    CHECK(ua >= ub);
+branch  0 taken 0% (fallthrough)
+branch  1 taken 100%
+call    2 never executed
+        1:  779:}
+        -:  780:
+function main called 11 returned 9% blocks executed 86%
+       11:  781:int main(void) {
+       11:  782:    int32_t live_at_start = skink_rc_live();
+call    0 returned 100%
+        -:  783:
+       11:  784:    test_literals();
+call    0 returned 100%
+       11:  785:    test_concat();
+call    0 returned 100%
+       11:  786:    test_equality();
+call    0 returned 100%
+       11:  787:    test_itoa();
+call    0 returned 100%
+       11:  788:    test_substring();
+call    0 returned 100%
+       11:  789:    test_ownership();
+call    0 returned 100%
+       11:  790:    test_rc_alloc();
+call    0 returned 100%
+       11:  791:    test_printing();
+call    0 returned 100%
+       11:  792:    test_panics();
+call    0 returned 9%
+        1:  793:    test_host_shims();
+call    0 returned 100%
+        1:  794:    test_timing();
+call    0 returned 100%
+        -:  795:
+        -:  796:    /* global leak oracle: everything the tests allocated is released */
+       1*:  797:    CHECK(skink_rc_live() == live_at_start);
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+call    3 never executed
+        -:  798:
+        1:  799:    if (checks_failed == 0) {
+branch  0 taken 100% (fallthrough)
+branch  1 taken 0%
+        1:  800:        printf("runtime-core: all %d checks passed\n", checks_run);
+call    0 returned 100%
+        1:  801:        return 0;
+        -:  802:    }
+    #####:  803:    printf("runtime-core: %d of %d checks FAILED\n", checks_failed, checks_run);
+call    0 never executed
+    #####:  804:    return 1;
+        -:  805:}

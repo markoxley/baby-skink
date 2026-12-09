@@ -1,0 +1,1527 @@
+module main
+import "std/testing"
+import "pkg/babyhome_test"
+import "pkg/board_test"
+import "pkg/boardtoml_test"
+import "pkg/diagnostics_test"
+import "pkg/emit_c_test"
+import "pkg/frontend_test"
+import "pkg/toolchain_test"
+
+fn __run_babyhome_test_TestRootEnvironmentOverride() {
+    babyhome_test.TestRootEnvironmentOverride()
+}
+fn __run_babyhome_test_TestModuleHomeEnvironmentOverride() {
+    babyhome_test.TestModuleHomeEnvironmentOverride()
+}
+fn __run_babyhome_test_TestEnvironmentValueNotNormalized() {
+    babyhome_test.TestEnvironmentValueNotNormalized()
+}
+fn __run_babyhome_test_TestRootFallbackNonEmpty() {
+    babyhome_test.TestRootFallbackNonEmpty()
+}
+fn __run_babyhome_test_TestExplicitEmptyEnvironmentFallsBack() {
+    babyhome_test.TestExplicitEmptyEnvironmentFallsBack()
+}
+fn __run_babyhome_test_TestInternalPathHelpers() {
+    babyhome_test.TestInternalPathHelpers()
+}
+fn __run_babyhome_test_TestProcExeSmoke() {
+    babyhome_test.TestProcExeSmoke()
+}
+fn __run_board_test_TestBoardsDiscoveryAndSorting() {
+    board_test.TestBoardsDiscoveryAndSorting()
+}
+fn __run_board_test_TestLoadBareAndPathNames() {
+    board_test.TestLoadBareAndPathNames()
+}
+fn __run_board_test_TestLoadInheritanceMergeAndAccessors() {
+    board_test.TestLoadInheritanceMergeAndAccessors()
+}
+fn __run_board_test_TestMalformedTOML() {
+    board_test.TestMalformedTOML()
+}
+fn __run_board_test_TestValidationFailures() {
+    board_test.TestValidationFailures()
+}
+fn __run_board_test_TestMinimalBoardDefaults() {
+    board_test.TestMinimalBoardDefaults()
+}
+fn __run_board_test_TestInheritanceFailures() {
+    board_test.TestInheritanceFailures()
+}
+fn __run_board_test_TestBoardsEmptyWhenRootMissing() {
+    board_test.TestBoardsEmptyWhenRootMissing()
+}
+fn __run_board_test_TestInternalBoardHelpers() {
+    board_test.TestInternalBoardHelpers()
+}
+fn __run_boardtoml_test_TestScalarValues() {
+    boardtoml_test.TestScalarValues()
+}
+fn __run_boardtoml_test_TestDefaults() {
+    boardtoml_test.TestDefaults()
+}
+fn __run_boardtoml_test_TestStringEscapes() {
+    boardtoml_test.TestStringEscapes()
+}
+fn __run_boardtoml_test_TestEmptyString() {
+    boardtoml_test.TestEmptyString()
+}
+fn __run_boardtoml_test_TestArraysSingleLine() {
+    boardtoml_test.TestArraysSingleLine()
+}
+fn __run_boardtoml_test_TestArraysMultiline() {
+    boardtoml_test.TestArraysMultiline()
+}
+fn __run_boardtoml_test_TestArrayStringEscapes() {
+    boardtoml_test.TestArrayStringEscapes()
+}
+fn __run_boardtoml_test_TestNestedKeys() {
+    boardtoml_test.TestNestedKeys()
+}
+fn __run_boardtoml_test_TestComments() {
+    boardtoml_test.TestComments()
+}
+fn __run_boardtoml_test_TestCRLF() {
+    boardtoml_test.TestCRLF()
+}
+fn __run_boardtoml_test_TestLineNumbers() {
+    boardtoml_test.TestLineNumbers()
+}
+fn __run_boardtoml_test_TestParseIntText() {
+    boardtoml_test.TestParseIntText()
+}
+fn __run_boardtoml_test_TestIntKinds() {
+    boardtoml_test.TestIntKinds()
+}
+fn __run_boardtoml_test_TestSet() {
+    boardtoml_test.TestSet()
+}
+fn __run_boardtoml_test_TestMerge() {
+    boardtoml_test.TestMerge()
+}
+fn __run_boardtoml_test_TestErrorMissingEquals() {
+    boardtoml_test.TestErrorMissingEquals()
+}
+fn __run_boardtoml_test_TestErrorEmptyKey() {
+    boardtoml_test.TestErrorEmptyKey()
+}
+fn __run_boardtoml_test_TestErrorInvalidKeyChar() {
+    boardtoml_test.TestErrorInvalidKeyChar()
+}
+fn __run_boardtoml_test_TestErrorMissingValue() {
+    boardtoml_test.TestErrorMissingValue()
+}
+fn __run_boardtoml_test_TestErrorUnterminatedString() {
+    boardtoml_test.TestErrorUnterminatedString()
+}
+fn __run_boardtoml_test_TestErrorUnsupportedValue() {
+    boardtoml_test.TestErrorUnsupportedValue()
+}
+fn __run_boardtoml_test_TestErrorMalformedSection() {
+    boardtoml_test.TestErrorMalformedSection()
+}
+fn __run_boardtoml_test_TestErrorUnterminatedArray() {
+    boardtoml_test.TestErrorUnterminatedArray()
+}
+fn __run_boardtoml_test_TestErrorInvalidArrayElement() {
+    boardtoml_test.TestErrorInvalidArrayElement()
+}
+fn __run_boardtoml_test_TestErrorUnterminatedArrayString() {
+    boardtoml_test.TestErrorUnterminatedArrayString()
+}
+fn __run_boardtoml_test_TestErrorDuplicateKey() {
+    boardtoml_test.TestErrorDuplicateKey()
+}
+fn __run_boardtoml_test_TestKeysEmpty() {
+    boardtoml_test.TestKeysEmpty()
+}
+fn __run_boardtoml_test_TestInternalScalarHelpers() {
+    boardtoml_test.TestInternalScalarHelpers()
+}
+fn __run_boardtoml_test_TestArrayValidationBranches() {
+    boardtoml_test.TestArrayValidationBranches()
+}
+fn __run_diagnostics_test_TestAtFullPosition() {
+    diagnostics_test.TestAtFullPosition()
+}
+fn __run_diagnostics_test_TestAtNoColumn() {
+    diagnostics_test.TestAtNoColumn()
+}
+fn __run_diagnostics_test_TestAtNoLine() {
+    diagnostics_test.TestAtNoLine()
+}
+fn __run_diagnostics_test_TestAtEmptyParts() {
+    diagnostics_test.TestAtEmptyParts()
+}
+fn __run_diagnostics_test_TestPlain() {
+    diagnostics_test.TestPlain()
+}
+fn __run_diagnostics_test_TestRequireCap() {
+    diagnostics_test.TestRequireCap()
+}
+fn __run_diagnostics_test_TestRequireCapNoPosition() {
+    diagnostics_test.TestRequireCapNoPosition()
+}
+fn __run_emit_c_test_TestEmitScalarsProgram() {
+    emit_c_test.TestEmitScalarsProgram()
+}
+fn __run_emit_c_test_TestEmitMethodSymbols() {
+    emit_c_test.TestEmitMethodSymbols()
+}
+fn __run_emit_c_test_TestEmitARCPatterns() {
+    emit_c_test.TestEmitARCPatterns()
+}
+fn __run_emit_c_test_TestEmitTupleStruct() {
+    emit_c_test.TestEmitTupleStruct()
+}
+fn __run_emit_c_test_TestEmitCrossModuleAlias() {
+    emit_c_test.TestEmitCrossModuleAlias()
+}
+fn __run_emit_c_test_TestEmitChanUnsupported() {
+    emit_c_test.TestEmitChanUnsupported()
+}
+fn __run_emit_c_test_TestEmitChanCapabilityDiagnostic() {
+    emit_c_test.TestEmitChanCapabilityDiagnostic()
+}
+fn __run_emit_c_test_TestEmitEntryNotFound() {
+    emit_c_test.TestEmitEntryNotFound()
+}
+fn __run_emit_c_test_TestEmitUnsupportedTargetEntry() {
+    emit_c_test.TestEmitUnsupportedTargetEntry()
+}
+fn __run_emit_c_test_TestEmitNoStdRejectsStdImport() {
+    emit_c_test.TestEmitNoStdRejectsStdImport()
+}
+fn __run_emit_c_test_TestHelperSanitize() {
+    emit_c_test.TestHelperSanitize()
+}
+fn __run_emit_c_test_TestHelperUnqual() {
+    emit_c_test.TestHelperUnqual()
+}
+fn __run_emit_c_test_TestHelperHasDot() {
+    emit_c_test.TestHelperHasDot()
+}
+fn __run_emit_c_test_TestHelperLastPathSegment() {
+    emit_c_test.TestHelperLastPathSegment()
+}
+fn __run_emit_c_test_TestHelperIsLocalPath() {
+    emit_c_test.TestHelperIsLocalPath()
+}
+fn __run_emit_c_test_TestHelperEscapeC() {
+    emit_c_test.TestHelperEscapeC()
+}
+fn __run_emit_c_test_TestHelperFloatLitC() {
+    emit_c_test.TestHelperFloatLitC()
+}
+fn __run_emit_c_test_TestHelperParseUInt64Literal() {
+    emit_c_test.TestHelperParseUInt64Literal()
+}
+fn __run_emit_c_test_TestInternalConstructorAndTypeNames() {
+    emit_c_test.TestInternalConstructorAndTypeNames()
+}
+fn __run_emit_c_test_TestInternalScalarAndZeroHelpers() {
+    emit_c_test.TestInternalScalarAndZeroHelpers()
+}
+fn __run_emit_c_test_TestInternalTypeLoweringBranches() {
+    emit_c_test.TestInternalTypeLoweringBranches()
+}
+fn __run_emit_c_test_TestInternalCheckerTypeLoweringBranches() {
+    emit_c_test.TestInternalCheckerTypeLoweringBranches()
+}
+fn __run_emit_c_test_TestInternalConstantText() {
+    emit_c_test.TestInternalConstantText()
+}
+fn __run_emit_c_test_TestInternalModuleTypeResolution() {
+    emit_c_test.TestInternalModuleTypeResolution()
+}
+fn __run_emit_c_test_TestEmitAllLanguageFixtures() {
+    emit_c_test.TestEmitAllLanguageFixtures()
+}
+fn __run_emit_c_test_TestEmitTemporaryMethodRegression() {
+    emit_c_test.TestEmitTemporaryMethodRegression()
+}
+fn __run_emit_c_test_TestEmitNarrowIntegerRegression() {
+    emit_c_test.TestEmitNarrowIntegerRegression()
+}
+fn __run_emit_c_test_TestEmitWideIfPrintFixture() {
+    emit_c_test.TestEmitWideIfPrintFixture()
+}
+fn __run_emit_c_test_TestEmitStringOperators() {
+    emit_c_test.TestEmitStringOperators()
+}
+fn __run_emit_c_test_TestEmitTupleStructPointerError() {
+    emit_c_test.TestEmitTupleStructPointerError()
+}
+fn __run_emit_c_test_TestEmitCustomExternPrototype() {
+    emit_c_test.TestEmitCustomExternPrototype()
+}
+fn __run_emit_c_test_TestEmitPanicEmission() {
+    emit_c_test.TestEmitPanicEmission()
+}
+fn __run_emit_c_test_TestEmitForPostDiagnostic() {
+    emit_c_test.TestEmitForPostDiagnostic()
+}
+fn __run_emit_c_test_TestInternalFormattingAndDiagnosticEdges() {
+    emit_c_test.TestInternalFormattingAndDiagnosticEdges()
+}
+fn __run_emit_c_test_TestInternalExpressionTypeEdges() {
+    emit_c_test.TestInternalExpressionTypeEdges()
+}
+fn __run_emit_c_test_TestInternalIdentifierResolutionEdges() {
+    emit_c_test.TestInternalIdentifierResolutionEdges()
+}
+fn __run_emit_c_test_TestInternalExpressionLoweringEdges() {
+    emit_c_test.TestInternalExpressionLoweringEdges()
+}
+fn __run_emit_c_test_TestInternalStatementValidationEdges() {
+    emit_c_test.TestInternalStatementValidationEdges()
+}
+fn __run_emit_c_test_TestInternalDeclarationValidationEdges() {
+    emit_c_test.TestInternalDeclarationValidationEdges()
+}
+fn __run_emit_c_test_TestInternalCallFieldAndProgramEdges() {
+    emit_c_test.TestInternalCallFieldAndProgramEdges()
+}
+fn __run_emit_c_test_TestEmitBoardCompileFailDiagnostics() {
+    emit_c_test.TestEmitBoardCompileFailDiagnostics()
+}
+fn __run_emit_c_test_TestInternalRemainingDefensiveEdges() {
+    emit_c_test.TestInternalRemainingDefensiveEdges()
+}
+fn __run_emit_c_test_TestEmitCompileFailDiagnostics() {
+    emit_c_test.TestEmitCompileFailDiagnostics()
+}
+fn __run_emit_c_test_TestEmitAppMainEntry() {
+    emit_c_test.TestEmitAppMainEntry()
+}
+fn __run_emit_c_test_TestEmitProgmemTarget() {
+    emit_c_test.TestEmitProgmemTarget()
+}
+fn __run_emit_c_test_TestEmitMCUPeripherals() {
+    emit_c_test.TestEmitMCUPeripherals()
+}
+fn __run_emit_c_test_TestEmitPeripheralDiagnostics() {
+    emit_c_test.TestEmitPeripheralDiagnostics()
+}
+fn __run_emit_c_test_TestEmitPrintShapes() {
+    emit_c_test.TestEmitPrintShapes()
+}
+fn __run_emit_c_test_TestEmitPrintFloatDiagnostic() {
+    emit_c_test.TestEmitPrintFloatDiagnostic()
+}
+fn __run_frontend_test_TestLoadValidLanguageFixture() {
+    frontend_test.TestLoadValidLanguageFixture()
+}
+fn __run_frontend_test_TestLoadValidTemporaryFixture() {
+    frontend_test.TestLoadValidTemporaryFixture()
+}
+fn __run_frontend_test_TestLoadMissingEntry() {
+    frontend_test.TestLoadMissingEntry()
+}
+fn __run_frontend_test_TestLoadSyntaxError() {
+    frontend_test.TestLoadSyntaxError()
+}
+fn __run_frontend_test_TestLoadCheckerError() {
+    frontend_test.TestLoadCheckerError()
+}
+fn __run_frontend_test_TestReturnedProgramUsefulness() {
+    frontend_test.TestReturnedProgramUsefulness()
+}
+fn __run_frontend_test_TestGenericMonomorphizedDeclsAreAppended() {
+    frontend_test.TestGenericMonomorphizedDeclsAreAppended()
+}
+fn __run_toolchain_test_TestSplitWords() {
+    toolchain_test.TestSplitWords()
+}
+fn __run_toolchain_test_TestAvailable() {
+    toolchain_test.TestAvailable()
+}
+fn __run_toolchain_test_TestRunStatuses() {
+    toolchain_test.TestRunStatuses()
+}
+fn __run_toolchain_test_TestMeasureWithFakeSize() {
+    toolchain_test.TestMeasureWithFakeSize()
+}
+fn __run_toolchain_test_TestMeasureFailures() {
+    toolchain_test.TestMeasureFailures()
+}
+fn __run_toolchain_test_TestObjcopyArgv() {
+    toolchain_test.TestObjcopyArgv()
+}
+fn __run_toolchain_test_TestObjcopyStatusPropagation() {
+    toolchain_test.TestObjcopyStatusPropagation()
+}
+fn __run_toolchain_test_TestCompileCArgv() {
+    toolchain_test.TestCompileCArgv()
+}
+fn main() -> int {
+    passed := true
+    var results []string
+    {
+        testing.Reset()
+        testing.RunProtected(__run_babyhome_test_TestRootEnvironmentOverride)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL babyhome_test.TestRootEnvironmentOverride")
+        } else {
+            results = append(results, "PASS babyhome_test.TestRootEnvironmentOverride")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_babyhome_test_TestModuleHomeEnvironmentOverride)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL babyhome_test.TestModuleHomeEnvironmentOverride")
+        } else {
+            results = append(results, "PASS babyhome_test.TestModuleHomeEnvironmentOverride")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_babyhome_test_TestEnvironmentValueNotNormalized)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL babyhome_test.TestEnvironmentValueNotNormalized")
+        } else {
+            results = append(results, "PASS babyhome_test.TestEnvironmentValueNotNormalized")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_babyhome_test_TestRootFallbackNonEmpty)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL babyhome_test.TestRootFallbackNonEmpty")
+        } else {
+            results = append(results, "PASS babyhome_test.TestRootFallbackNonEmpty")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_babyhome_test_TestExplicitEmptyEnvironmentFallsBack)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL babyhome_test.TestExplicitEmptyEnvironmentFallsBack")
+        } else {
+            results = append(results, "PASS babyhome_test.TestExplicitEmptyEnvironmentFallsBack")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_babyhome_test_TestInternalPathHelpers)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL babyhome_test.TestInternalPathHelpers")
+        } else {
+            results = append(results, "PASS babyhome_test.TestInternalPathHelpers")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_babyhome_test_TestProcExeSmoke)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL babyhome_test.TestProcExeSmoke")
+        } else {
+            results = append(results, "PASS babyhome_test.TestProcExeSmoke")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestBoardsDiscoveryAndSorting)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestBoardsDiscoveryAndSorting")
+        } else {
+            results = append(results, "PASS board_test.TestBoardsDiscoveryAndSorting")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestLoadBareAndPathNames)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestLoadBareAndPathNames")
+        } else {
+            results = append(results, "PASS board_test.TestLoadBareAndPathNames")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestLoadInheritanceMergeAndAccessors)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestLoadInheritanceMergeAndAccessors")
+        } else {
+            results = append(results, "PASS board_test.TestLoadInheritanceMergeAndAccessors")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestMalformedTOML)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestMalformedTOML")
+        } else {
+            results = append(results, "PASS board_test.TestMalformedTOML")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestValidationFailures)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestValidationFailures")
+        } else {
+            results = append(results, "PASS board_test.TestValidationFailures")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestMinimalBoardDefaults)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestMinimalBoardDefaults")
+        } else {
+            results = append(results, "PASS board_test.TestMinimalBoardDefaults")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestInheritanceFailures)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestInheritanceFailures")
+        } else {
+            results = append(results, "PASS board_test.TestInheritanceFailures")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestBoardsEmptyWhenRootMissing)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestBoardsEmptyWhenRootMissing")
+        } else {
+            results = append(results, "PASS board_test.TestBoardsEmptyWhenRootMissing")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_board_test_TestInternalBoardHelpers)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL board_test.TestInternalBoardHelpers")
+        } else {
+            results = append(results, "PASS board_test.TestInternalBoardHelpers")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestScalarValues)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestScalarValues")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestScalarValues")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestDefaults)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestDefaults")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestDefaults")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestStringEscapes)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestStringEscapes")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestStringEscapes")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestEmptyString)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestEmptyString")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestEmptyString")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestArraysSingleLine)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestArraysSingleLine")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestArraysSingleLine")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestArraysMultiline)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestArraysMultiline")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestArraysMultiline")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestArrayStringEscapes)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestArrayStringEscapes")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestArrayStringEscapes")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestNestedKeys)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestNestedKeys")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestNestedKeys")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestComments)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestComments")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestComments")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestCRLF)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestCRLF")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestCRLF")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestLineNumbers)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestLineNumbers")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestLineNumbers")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestParseIntText)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestParseIntText")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestParseIntText")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestIntKinds)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestIntKinds")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestIntKinds")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestSet)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestSet")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestSet")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestMerge)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestMerge")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestMerge")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorMissingEquals)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorMissingEquals")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorMissingEquals")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorEmptyKey)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorEmptyKey")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorEmptyKey")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorInvalidKeyChar)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorInvalidKeyChar")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorInvalidKeyChar")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorMissingValue)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorMissingValue")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorMissingValue")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorUnterminatedString)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorUnterminatedString")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorUnterminatedString")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorUnsupportedValue)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorUnsupportedValue")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorUnsupportedValue")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorMalformedSection)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorMalformedSection")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorMalformedSection")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorUnterminatedArray)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorUnterminatedArray")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorUnterminatedArray")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorInvalidArrayElement)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorInvalidArrayElement")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorInvalidArrayElement")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorUnterminatedArrayString)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorUnterminatedArrayString")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorUnterminatedArrayString")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestErrorDuplicateKey)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestErrorDuplicateKey")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestErrorDuplicateKey")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestKeysEmpty)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestKeysEmpty")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestKeysEmpty")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestInternalScalarHelpers)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestInternalScalarHelpers")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestInternalScalarHelpers")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestArrayValidationBranches)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestArrayValidationBranches")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestArrayValidationBranches")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_diagnostics_test_TestAtFullPosition)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL diagnostics_test.TestAtFullPosition")
+        } else {
+            results = append(results, "PASS diagnostics_test.TestAtFullPosition")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_diagnostics_test_TestAtNoColumn)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL diagnostics_test.TestAtNoColumn")
+        } else {
+            results = append(results, "PASS diagnostics_test.TestAtNoColumn")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_diagnostics_test_TestAtNoLine)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL diagnostics_test.TestAtNoLine")
+        } else {
+            results = append(results, "PASS diagnostics_test.TestAtNoLine")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_diagnostics_test_TestAtEmptyParts)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL diagnostics_test.TestAtEmptyParts")
+        } else {
+            results = append(results, "PASS diagnostics_test.TestAtEmptyParts")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_diagnostics_test_TestPlain)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL diagnostics_test.TestPlain")
+        } else {
+            results = append(results, "PASS diagnostics_test.TestPlain")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_diagnostics_test_TestRequireCap)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL diagnostics_test.TestRequireCap")
+        } else {
+            results = append(results, "PASS diagnostics_test.TestRequireCap")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_diagnostics_test_TestRequireCapNoPosition)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL diagnostics_test.TestRequireCapNoPosition")
+        } else {
+            results = append(results, "PASS diagnostics_test.TestRequireCapNoPosition")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitScalarsProgram)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitScalarsProgram")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitScalarsProgram")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitMethodSymbols)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitMethodSymbols")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitMethodSymbols")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitARCPatterns)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitARCPatterns")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitARCPatterns")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitTupleStruct)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitTupleStruct")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitTupleStruct")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitCrossModuleAlias)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitCrossModuleAlias")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitCrossModuleAlias")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitChanUnsupported)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitChanUnsupported")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitChanUnsupported")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitChanCapabilityDiagnostic)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitChanCapabilityDiagnostic")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitChanCapabilityDiagnostic")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitEntryNotFound)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitEntryNotFound")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitEntryNotFound")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitUnsupportedTargetEntry)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitUnsupportedTargetEntry")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitUnsupportedTargetEntry")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitNoStdRejectsStdImport)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitNoStdRejectsStdImport")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitNoStdRejectsStdImport")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestHelperSanitize)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestHelperSanitize")
+        } else {
+            results = append(results, "PASS emit_c_test.TestHelperSanitize")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestHelperUnqual)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestHelperUnqual")
+        } else {
+            results = append(results, "PASS emit_c_test.TestHelperUnqual")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestHelperHasDot)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestHelperHasDot")
+        } else {
+            results = append(results, "PASS emit_c_test.TestHelperHasDot")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestHelperLastPathSegment)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestHelperLastPathSegment")
+        } else {
+            results = append(results, "PASS emit_c_test.TestHelperLastPathSegment")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestHelperIsLocalPath)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestHelperIsLocalPath")
+        } else {
+            results = append(results, "PASS emit_c_test.TestHelperIsLocalPath")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestHelperEscapeC)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestHelperEscapeC")
+        } else {
+            results = append(results, "PASS emit_c_test.TestHelperEscapeC")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestHelperFloatLitC)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestHelperFloatLitC")
+        } else {
+            results = append(results, "PASS emit_c_test.TestHelperFloatLitC")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestHelperParseUInt64Literal)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestHelperParseUInt64Literal")
+        } else {
+            results = append(results, "PASS emit_c_test.TestHelperParseUInt64Literal")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalConstructorAndTypeNames)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalConstructorAndTypeNames")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalConstructorAndTypeNames")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalScalarAndZeroHelpers)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalScalarAndZeroHelpers")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalScalarAndZeroHelpers")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalTypeLoweringBranches)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalTypeLoweringBranches")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalTypeLoweringBranches")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalCheckerTypeLoweringBranches)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalCheckerTypeLoweringBranches")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalCheckerTypeLoweringBranches")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalConstantText)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalConstantText")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalConstantText")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalModuleTypeResolution)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalModuleTypeResolution")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalModuleTypeResolution")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitAllLanguageFixtures)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitAllLanguageFixtures")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitAllLanguageFixtures")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitTemporaryMethodRegression)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitTemporaryMethodRegression")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitTemporaryMethodRegression")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitNarrowIntegerRegression)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitNarrowIntegerRegression")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitNarrowIntegerRegression")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitWideIfPrintFixture)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitWideIfPrintFixture")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitWideIfPrintFixture")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitStringOperators)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitStringOperators")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitStringOperators")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitTupleStructPointerError)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitTupleStructPointerError")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitTupleStructPointerError")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitCustomExternPrototype)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitCustomExternPrototype")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitCustomExternPrototype")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitPanicEmission)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitPanicEmission")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitPanicEmission")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitForPostDiagnostic)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitForPostDiagnostic")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitForPostDiagnostic")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalFormattingAndDiagnosticEdges)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalFormattingAndDiagnosticEdges")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalFormattingAndDiagnosticEdges")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalExpressionTypeEdges)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalExpressionTypeEdges")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalExpressionTypeEdges")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalIdentifierResolutionEdges)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalIdentifierResolutionEdges")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalIdentifierResolutionEdges")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalExpressionLoweringEdges)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalExpressionLoweringEdges")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalExpressionLoweringEdges")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalStatementValidationEdges)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalStatementValidationEdges")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalStatementValidationEdges")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalDeclarationValidationEdges)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalDeclarationValidationEdges")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalDeclarationValidationEdges")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalCallFieldAndProgramEdges)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalCallFieldAndProgramEdges")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalCallFieldAndProgramEdges")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitBoardCompileFailDiagnostics)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitBoardCompileFailDiagnostics")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitBoardCompileFailDiagnostics")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalRemainingDefensiveEdges)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalRemainingDefensiveEdges")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalRemainingDefensiveEdges")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitCompileFailDiagnostics)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitCompileFailDiagnostics")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitCompileFailDiagnostics")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitAppMainEntry)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitAppMainEntry")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitAppMainEntry")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitProgmemTarget)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitProgmemTarget")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitProgmemTarget")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitMCUPeripherals)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitMCUPeripherals")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitMCUPeripherals")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitPeripheralDiagnostics)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitPeripheralDiagnostics")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitPeripheralDiagnostics")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitPrintShapes)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitPrintShapes")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitPrintShapes")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitPrintFloatDiagnostic)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitPrintFloatDiagnostic")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitPrintFloatDiagnostic")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_frontend_test_TestLoadValidLanguageFixture)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL frontend_test.TestLoadValidLanguageFixture")
+        } else {
+            results = append(results, "PASS frontend_test.TestLoadValidLanguageFixture")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_frontend_test_TestLoadValidTemporaryFixture)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL frontend_test.TestLoadValidTemporaryFixture")
+        } else {
+            results = append(results, "PASS frontend_test.TestLoadValidTemporaryFixture")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_frontend_test_TestLoadMissingEntry)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL frontend_test.TestLoadMissingEntry")
+        } else {
+            results = append(results, "PASS frontend_test.TestLoadMissingEntry")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_frontend_test_TestLoadSyntaxError)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL frontend_test.TestLoadSyntaxError")
+        } else {
+            results = append(results, "PASS frontend_test.TestLoadSyntaxError")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_frontend_test_TestLoadCheckerError)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL frontend_test.TestLoadCheckerError")
+        } else {
+            results = append(results, "PASS frontend_test.TestLoadCheckerError")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_frontend_test_TestReturnedProgramUsefulness)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL frontend_test.TestReturnedProgramUsefulness")
+        } else {
+            results = append(results, "PASS frontend_test.TestReturnedProgramUsefulness")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_frontend_test_TestGenericMonomorphizedDeclsAreAppended)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL frontend_test.TestGenericMonomorphizedDeclsAreAppended")
+        } else {
+            results = append(results, "PASS frontend_test.TestGenericMonomorphizedDeclsAreAppended")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_toolchain_test_TestSplitWords)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL toolchain_test.TestSplitWords")
+        } else {
+            results = append(results, "PASS toolchain_test.TestSplitWords")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_toolchain_test_TestAvailable)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL toolchain_test.TestAvailable")
+        } else {
+            results = append(results, "PASS toolchain_test.TestAvailable")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_toolchain_test_TestRunStatuses)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL toolchain_test.TestRunStatuses")
+        } else {
+            results = append(results, "PASS toolchain_test.TestRunStatuses")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_toolchain_test_TestMeasureWithFakeSize)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL toolchain_test.TestMeasureWithFakeSize")
+        } else {
+            results = append(results, "PASS toolchain_test.TestMeasureWithFakeSize")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_toolchain_test_TestMeasureFailures)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL toolchain_test.TestMeasureFailures")
+        } else {
+            results = append(results, "PASS toolchain_test.TestMeasureFailures")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_toolchain_test_TestObjcopyArgv)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL toolchain_test.TestObjcopyArgv")
+        } else {
+            results = append(results, "PASS toolchain_test.TestObjcopyArgv")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_toolchain_test_TestObjcopyStatusPropagation)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL toolchain_test.TestObjcopyStatusPropagation")
+        } else {
+            results = append(results, "PASS toolchain_test.TestObjcopyStatusPropagation")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_toolchain_test_TestCompileCArgv)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL toolchain_test.TestCompileCArgv")
+        } else {
+            results = append(results, "PASS toolchain_test.TestCompileCArgv")
+        }
+    }
+    for r in results {
+        println(r)
+    }
+    if passed { return 0 }
+    return 1
+}

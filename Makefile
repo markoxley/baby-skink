@@ -1,0 +1,62 @@
+# Copyright 2026 Mark Oxley. All rights reserved.
+#
+# Project: baby-skink — MCU-targeting Skink compiler: reuses the
+#          canonical Skink resolver and type checker, lowers checked
+#          programs to portable C99, and links them with a modular
+#          board-specific runtime through the target's vendor toolchain.
+#
+# File:    Makefile
+# Purpose: Build, check, test, and clean the baby-skink compiler binary
+#          using the self-hosted canonical Skink compiler.
+# Author:  Mark Oxley
+# Created: 2026
+#
+# SPDX-License-Identifier: MIT
+#
+# See the LICENSE file in the repository root for the full license text.
+
+# Path to the canonical Skink compiler binary used for the build.
+SKINK ?= /home/mark/Projects/skink-lang/skink/skink
+# Canonical checkout whose stdlib sources baby-skink imports. This must not
+# default to the caller's SKINK_HOME installation: baby-skink tracks the
+# canonical compiler checkout, including additive AST metadata, rather than
+# whichever older stdlib happens to be installed globally.
+SKINK_ROOT ?= /home/mark/Projects/skink-lang/skink
+
+# Production package sources. Unit-test modules intentionally do not trigger
+# relinking of the compiler binary because they are not imported by it.
+PKG_SRC := $(filter-out pkg/%_test.skink,$(wildcard pkg/*.skink))
+
+.PHONY: all check test unit coverage clean
+
+# Default target: build the baby-skink compiler binary.
+all: baby-skink
+
+# Compile baby_skink.skink (and its pkg/ modules) into ./baby-skink.
+baby-skink: baby_skink.skink $(PKG_SRC)
+	SKINK_HOME="$(SKINK_ROOT)" $(SKINK) -o baby-skink baby_skink.skink
+
+# Type-check the compiler sources without emitting a binary.
+check:
+	SKINK_HOME="$(SKINK_ROOT)" $(SKINK) -check baby_skink.skink
+
+# Run only the compiler-package unit suites. The end-to-end harness also
+# invokes these suites, but this target is faster when changing pkg/ code.
+unit:
+	bash tests/unit.sh
+
+# Run compiler-package unit suites with Skink coverage instrumentation and
+# runtime ABI tests with gcov instrumentation, writing reports under
+# .baby-skink/coverage/.
+coverage:
+	SKINK_COV=1 bash tests/unit.sh
+	RT_COV=1 bash tests/runtime.sh
+
+# Build the compiler, then run the smoke/regression harness.
+test: baby-skink
+	bash tests/harness.sh
+
+# Remove the built binary and cached build artifacts.
+clean:
+	rm -f baby-skink
+	rm -rf .baby-skink/build

@@ -1,0 +1,49 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/frontend.skink
+// Purpose: Adapter around the canonical Skink resolver and checker; baby-skink deliberately reuses the real frontend instead of maintaining a second parser or type checker.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// frontend.skink — adapter around the canonical Skink resolver and checker.
+// baby-skink deliberately reuses the real frontend instead of maintaining a
+// second parser or type checker.
+module frontend
+
+import "std/ast"
+import "std/resolver"
+import "std/checker"
+
+// Program is the checked, monomorphized compilation unit consumed by the MCU
+// backend. The checker is retained because expression types and call targets
+// are keyed by source position rather than stored directly on AST nodes.
+pub struct Program {
+    decls:   []ast.Stmt
+    checker: checker.Checker
+}
+
+// Load resolves and type-checks entry using home as the baby-skink module
+// root. Checker-generated monomorphized declarations are appended exactly as
+// the host LLVM emitter does, so downstream passes see a concrete program.
+pub fn Load(entry: string, home: string) -> (Program, []string) {
+    decls, resolveErrs := resolver.Resolve(entry, home)
+    if len(resolveErrs) > 0 {
+        return Program{}, resolveErrs
+    }
+    c := checker.newChecker()
+    if !checker.checkProgram(&c, decls) {
+        return Program{}, checker.Errors(&c)
+    }
+    mono := checker.MonoDecls(&c)
+    for i := 0; i < len(mono); i = i + 1 {
+        decls = append(decls, mono[i])
+    }
+    return Program{decls: decls, checker: c}, []string{}
+}

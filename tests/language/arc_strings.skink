@@ -1,0 +1,106 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/arc_strings.skink
+// Purpose: Regression test for ARC insertion on owned strings: concatenation, assignment aliasing, parameters, returns, loop bodies, break, and continue.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for ARC insertion on owned strings: concatenation,
+// assignment aliasing, parameters, returns, loop bodies, break, and continue.
+module main
+
+import "std/io"
+import "std/str"
+
+extern fn skink_rc_live() -> int
+
+// shout appends "!" to s, exercising string ownership across parameter
+// passing and returns.
+fn shout(s: string) -> string {
+    return str.Concat(s, "!")
+}
+
+// exercise covers string concatenation, assignment aliasing, and passing
+// owned strings through a call.
+fn exercise() {
+    a := str.Concat("he", "llo")
+    b := a
+    a = b
+    a = a + " ARC"
+    out := shout(a)
+    io.PrintLine(out)
+}
+
+// loopExercise covers ARC correctness inside loop bodies across continue,
+// break, and switch-case scopes.
+fn loopExercise() {
+    hits := 0
+    for i := 0; i < 6; i = i + 1 {
+        x := str.Concat("v", "x")
+        if i == 1 {
+            continue
+        }
+        if i == 4 {
+            break
+        }
+        if str.Len(x) == 2 {
+            hits += 1
+        }
+        switch i {
+        case 2:
+            y := str.Concat("case", "2")
+            if str.Len(y) != 5 {
+                hits = -100
+            }
+            break
+        default:
+        }
+        if str.Len(x) != 2 {
+            hits = -100
+        }
+    }
+    if hits != 3 {
+        io.PrintLine("bad-loop")
+    }
+}
+
+// headerExercise covers ARC correctness of owned strings mutated in loop
+// headers of for, condition-for, and until loops.
+fn headerExercise() {
+    s := "x"
+    for i := 0; str.Len(s + "x") < 5; s = s + "y" {
+        i = i
+    }
+    for str.Len(s + "x") < 7 {
+        s = s + "z"
+    }
+    n := 0
+    until str.Len(s + "x") >= 8 {
+        s = s + "u"
+        n += 1
+    }
+    if str.Len(s) != 7 || n != 1 {
+        io.PrintLine("bad-header")
+    }
+}
+
+// main runs all exercises and fails if any owned string leaks.
+fn main() -> int {
+    exercise()
+    loopExercise()
+    headerExercise()
+    live := skink_rc_live()
+    if live != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("arc-ok")
+    return 0
+}

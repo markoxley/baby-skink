@@ -1,0 +1,2 @@
+tests/compilefail/pointer_operators.skink:21:10: error: pointer operator '&' is not yet implemented in the C emitter
+tests/compilefail/pointer_operators.skink:22:10: error: pointer operator '*' is not yet implemented in the C emitter

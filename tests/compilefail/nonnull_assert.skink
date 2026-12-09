@@ -1,0 +1,27 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/nonnull_assert.skink
+// Purpose: Compile-fail fixture: postfix ! non-null assertion is canonical Skink for pointer operands, but baby-skink does not yet model its checked dereference semantics in C99 and must report "non-null assertions is not yet implemented in the C emitter".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Canonical Skink accepts this program with -check; the expected failure is
+// emitter-only. The fixture only type-checks the assertion and does not rely
+// on executing the nil dereference.
+module main
+
+// main applies postfix ! to a canonically valid pointer operand; the compile
+// failure occurs at the non-null assertion expression. Keeping it as an
+// expression statement also avoids depending on canonical backend lowering of
+// the asserted value.
+fn main() {
+    var p *int
+    p!
+}

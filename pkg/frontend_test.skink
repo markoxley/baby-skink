@@ -1,0 +1,226 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/frontend_test.skink
+// Purpose: Unit tests for the frontend adapter (pkg/frontend). Covers
+//          successful loading of valid tiny fixture programs — both the
+//          checked-in tests/language fixtures and temporary fixtures
+//          created under .baby-skink/unit-fixtures — plus resolver and
+//          checker error returns for invalid or missing source, and the
+//          usefulness of the returned Program declarations and checker
+//          state. The resolver home is derived through
+//          babyhome.ModuleHome exactly as the baby-skink driver does.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module frontend_test
+
+import "std/testing"
+import "std/os"
+import "std/fs"
+import "std/str"
+import "std/libc"
+import "std/ast"
+import "std/checker"
+import "pkg/frontend"
+import "pkg/babyhome"
+
+// readlink is the raw libc entry point used to discover the canonical test
+// binary path. It is redeclared here (as in pkg/babyhome) because extern
+// declarations are module-local in Skink.
+extern fn readlink(path: string, buf: string, size: int64) -> int64
+
+// dirOf returns the directory portion of a slash-separated path, mirroring
+// the unexported helper in pkg/babyhome. Test modules cannot share private
+// helpers across files, so the small amount of duplication is deliberate.
+fn dirOf(path: string) -> string {
+    i := str.LastIndexOf(path, "/")
+    if i < 0 {
+        return "."
+    }
+    if i == 0 {
+        return "/"
+    }
+    return str.Substr(path, 0, i)
+}
+
+// exePath returns the canonical path of the running test binary. The buffer
+// is zero-initialized because readlink does not append a NUL byte.
+fn exePath() -> string {
+    buf := libc.calloc(1, 4096)
+    n := readlink("/proc/self/exe", buf, 4095)
+    if n <= 0 {
+        libc.free(buf)
+        return ""
+    }
+    return buf
+}
+
+// babyRoot locates the baby-skink project root. The skink_test.sh harness
+// links test binaries beside the test file, i.e. inside <root>/pkg, so the
+// root is two directories above the executable.
+fn babyRoot() -> string {
+    return dirOf(dirOf(exePath()))
+}
+
+// moduleHome points BABY_SKINK_HOME at the discovered project root and
+// returns the resolver home exactly as the driver computes it. The exported
+// babyhome API is exercised rather than bypassed; setting the variable
+// repeatedly is idempotent because the discovered root never changes.
+fn moduleHome() -> string {
+    root := babyRoot()
+    if !os.Setenv("BABY_SKINK_HOME", root) {
+        testing.Errorf("failed to set BABY_SKINK_HOME for fixture resolution")
+    }
+    return babyhome.ModuleHome()
+}
+
+// fixtureDir returns the scratch fixture directory inside the project tree,
+// creating it (and its parent) on first use. Fixtures must live inside the
+// project tree because the resolver refuses imports that escape the project
+// boundary, and the driver-facing overlay layout is relative to the root.
+fn fixtureDir() -> string {
+    dir := babyRoot() + "/.baby-skink/unit-fixtures"
+    fs.Mkdir(babyRoot() + "/.baby-skink")
+    fs.Mkdir(dir)
+    return dir
+}
+
+// writeFixture writes one fixture source file and returns its path. Write
+// failures are reported as test failures because every subsequent assertion
+// depends on the file existing.
+fn writeFixture(name: string, src: string) -> string {
+    path := fixtureDir() + "/" + name
+    err := fs.WriteAll(path, src)
+    if err != nil {
+        testing.Errorf("failed to write fixture " + path)
+    }
+    return path
+}
+
+// countMainFns returns how many top-level function declarations in decls
+// are named main, demonstrating that the resolved declaration list is
+// inspectable by downstream consumers.
+fn countMainFns(decls: []ast.Stmt) -> int {
+    n := 0
+    for i := 0; i < len(decls); i = i + 1 {
+        if decls[i].kind == ast.ST_FN && str.Equal(decls[i].decl.fnName, "main") {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+// TestLoadValidLanguageFixture verifies that frontend.Load accepts a
+// checked-in valid tiny program from tests/language using the resolver home
+// provided by babyhome.ModuleHome, returning no errors and a non-empty
+// declaration list.
+pub fn TestLoadValidLanguageFixture() {
+    home := moduleHome()
+    entry := babyRoot() + "/tests/language/scalars.skink"
+    prog, errs := frontend.Load(entry, home)
+    if len(errs) > 0 {
+        for i := 0; i < len(errs); i = i + 1 {
+            testing.Errorf("unexpected frontend error: " + errs[i])
+        }
+        return
+    }
+    testing.AssertEqualInt(0, len(errs), "valid language fixture loads without errors")
+    testing.AssertTrue(len(prog.decls) > 0, "valid language fixture yields declarations")
+}
+
+// TestLoadValidTemporaryFixture verifies that a temporary fixture program
+// created under .baby-skink/unit-fixtures loads cleanly. This exercises the
+// project-relative import resolution path rather than the checked-in tree.
+pub fn TestLoadValidTemporaryFixture() {
+    home := moduleHome()
+    src := "module main\n\nfn main() -> int {\n    println(\"unit-fixture\")\n    return 0\n}\n"
+    entry := writeFixture("valid_hello.skink", src)
+    prog, errs := frontend.Load(entry, home)
+    testing.AssertEqualInt(0, len(errs), "temporary fixture loads without errors")
+    if len(errs) == 0 {
+        testing.AssertTrue(len(prog.decls) > 0, "temporary fixture yields declarations")
+    }
+    fs.Remove(entry)
+}
+
+// TestLoadMissingEntry verifies the resolver error path: a nonexistent
+// entry file must produce at least one diagnostic and no usable program,
+// rather than a crash or a silent empty success.
+pub fn TestLoadMissingEntry() {
+    home := moduleHome()
+    entry := fixtureDir() + "/does_not_exist.skink"
+    _, errs := frontend.Load(entry, home)
+    testing.AssertTrue(len(errs) > 0, "missing entry file produces resolver errors")
+}
+
+// TestLoadSyntaxError verifies the parse error path: lexically or
+// syntactically invalid source must surface as resolver errors and must not
+// return a checker-populated program.
+pub fn TestLoadSyntaxError() {
+    home := moduleHome()
+    entry := writeFixture("syntax_error.skink", "module main\n\nfn main( {\n")
+    _, errs := frontend.Load(entry, home)
+    testing.AssertTrue(len(errs) > 0, "syntactically invalid source produces errors")
+    fs.Remove(entry)
+}
+
+// TestLoadCheckerError verifies the checker error path: well-formed but
+// ill-typed source (an undefined identifier) passes the resolver yet fails
+// type checking, so Load must report errors. This guards the adapter's
+// forwarding of checker.Errors rather than swallowing them.
+pub fn TestLoadCheckerError() {
+    home := moduleHome()
+    src := "module main\n\nfn main() -> int {\n    return undefinedIdentifier\n}\n"
+    entry := writeFixture("type_error.skink", src)
+    _, errs := frontend.Load(entry, home)
+    testing.AssertTrue(len(errs) > 0, "ill-typed source produces checker errors")
+    fs.Remove(entry)
+}
+
+// TestReturnedProgramUsefulness verifies that the Program returned for a
+// valid fixture is genuinely usable by downstream passes: the declaration
+// list contains the program's main function exactly once, and the retained
+// checker reports no leftover errors through its public API.
+pub fn TestReturnedProgramUsefulness() {
+    home := moduleHome()
+    entry := babyRoot() + "/tests/language/control.skink"
+    prog, errs := frontend.Load(entry, home)
+    if len(errs) > 0 {
+        testing.Errorf("control.skink failed to load; cannot inspect program")
+        return
+    }
+    testing.AssertEqualInt(1, countMainFns(prog.decls), "declarations contain exactly one main function")
+    c := prog.checker
+    cerrs := checker.Errors(&c)
+    testing.AssertEqualInt(0, len(cerrs), "checker state carries no residual errors after successful load")
+}
+
+// TestGenericMonomorphizedDeclsAreAppended verifies checker-produced
+// monomorphized declarations are appended to the returned program. The
+// fixture instantiates id<int>; frontend.Load must surface both the generic
+// source declaration and at least one concrete clone for downstream passes.
+pub fn TestGenericMonomorphizedDeclsAreAppended() {
+    home := moduleHome()
+    src := "module main\n\nfn id<T>(x: T) -> T {\n    return x\n}\n\nfn main() -> int {\n    return id<int>(1) - 1\n}\n"
+    entry := writeFixture("generic_mono.skink", src)
+    prog, errs := frontend.Load(entry, home)
+    testing.AssertEqualInt(0, len(errs), "generic fixture loads without errors")
+    if len(errs) == 0 {
+        idDecls := 0
+        for i := 0; i < len(prog.decls); i = i + 1 {
+            if prog.decls[i].kind == ast.ST_FN && str.Contains(prog.decls[i].decl.fnName, "id") {
+                idDecls = idDecls + 1
+            }
+        }
+        testing.AssertTrue(idDecls >= 2, "generic source and monomorphized clone are both present")
+    }
+    fs.Remove(entry)
+}

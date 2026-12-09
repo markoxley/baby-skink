@@ -1,0 +1,4 @@
+tests/compilefail/entry_bad_param.skink:21:1: error: entry function 'main' must not have parameters
+tests/compilefail/entry_bad_param.skink:21:1: error: slices/arrays are not yet implemented in the C emitter
+tests/compilefail/entry_bad_param.skink:21:1: error: slices/arrays are not yet implemented in the C emitter
+tests/compilefail/entry_bad_param.skink:21:1: error: slices/arrays are not yet implemented in the C emitter

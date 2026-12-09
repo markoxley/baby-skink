@@ -1,0 +1,25 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/extern_multi_return.skink
+// Purpose: Compile-fail fixture: extern declarations name fixed C ABI symbols and cannot use baby-skink's structural multi-return aggregate lowering, so the C emitter must report "extern functions with multiple return values are not supported by the C emitter".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Canonical Skink accepts this declaration; only the baby-skink C ABI lowering
+// rejects it.
+module main
+
+// c_pair declares an extern function with multiple return values, which
+// the fixed C ABI cannot represent; the compile failure is this declaration.
+extern fn c_pair() -> (int, int)
+
+// main is empty; the compile failure occurs in the c_pair declaration.
+fn main() {
+}

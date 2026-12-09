@@ -1,0 +1,2 @@
+tests/compilefail/generic_struct.skink:21:1: error: generic structs are not yet implemented in the C emitter
+tests/compilefail/generic_struct.skink: error: generic structs are not yet implemented in the C emitter

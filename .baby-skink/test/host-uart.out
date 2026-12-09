@@ -1,0 +1,1 @@
+tests/compilefail/host_uart.skink:18:1: error: import "mcu/uart" is not supported on board 'host' (no UART peripheral metadata)

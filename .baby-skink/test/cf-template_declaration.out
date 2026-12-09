@@ -1,0 +1,1 @@
+tests/compilefail/template_declaration.skink:19:1: error: template declarations are not yet implemented in the C emitter

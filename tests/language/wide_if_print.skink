@@ -1,0 +1,58 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/wide_if_print.skink
+// Purpose: Regression test for wide integer literal edges, if-initializers, explicit import aliases, and zero-argument print/println lowering.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/io" as iox
+
+// wideEdges exercises the largest positive signed and unsigned 64-bit
+// literals and the signed minimum form that cannot be emitted as a positive
+// decimal literal in C.
+fn wideEdges() -> int {
+    var min32 int32 = -2147483648
+    var minI int64 = -9223372036854775808
+    var maxI int64 = 9223372036854775807
+    var maxU uint64 = 18446744073709551615
+    if min32 != int32(-2147483647) - int32(1) {
+        iox.PrintLine("bad-min-int32")
+        return 1
+    }
+    if minI != int64(-9223372036854775807) - int64(1) {
+        iox.PrintLine("bad-min-int64")
+        return 1
+    }
+    if maxI != int64(9223372036854775806) + int64(1) {
+        iox.PrintLine("bad-max-int64")
+        return 1
+    }
+    if maxU != uint64(18446744073709551614) + uint64(1) {
+        iox.PrintLine("bad-max-uint64")
+        return 1
+    }
+    return 0
+}
+
+// main covers an if-init binding, a zero-argument print (which emits no
+// bytes), and a zero-argument println (which emits only its newline). The
+// zero-argument newline is placed after the ordinary output so byte ordering
+// is identical in the canonical and baby-skink runtimes.
+fn main() -> int {
+    print()
+    if n := wideEdges(); n != 0 {
+        return n
+    }
+    iox.PrintLine("edge-ok")
+    println()
+    return 0
+}

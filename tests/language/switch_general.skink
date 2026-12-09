@@ -1,0 +1,59 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/switch_general.skink
+// Purpose: Regression test for string, dynamic-value, and subjectless switch lowering, including Skink break/continue semantics inside the generated if-chain.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for string, dynamic-value, and subjectless switch lowering,
+// including Skink break/continue semantics inside the generated if-chain.
+module main
+
+import "std/io"
+
+// main verifies string switch dispatch, subjectless (switch true) dispatch,
+// and continue/break semantics of switches inside loops.
+fn main() -> int {
+    target := "hello"
+    result := 0
+    switch target {
+    case "hi":
+        result = 1
+    case "hello":
+        result = 2
+    default:
+        result = -1
+    }
+    switch true {
+    case result == 2:
+        result += 10
+    default:
+        result = -2
+    }
+
+    total := 0
+    for i := 0; i < 5; i = i + 1 {
+        add := 1
+        switch i {
+        case 1:
+            continue
+        case 3:
+            add = 2
+        default:
+        }
+        total += add
+    }
+    if result != 12 || total != 5 {
+        io.PrintLine("bad")
+        return 1
+    }
+    io.PrintLine("ok")
+    return 0
+}

@@ -1,0 +1,24 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/slice_type_annotation.skink
+// Purpose: Compile-fail fixture: an explicit []int slice type annotation is canonical Skink even without a composite literal, but baby-skink has no slice storage representation and must reject the annotated variable type rather than treating it as a pointer or integer.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Fixed-size arrays [N]T are rejected by the canonical parser itself, so
+// this fixture uses the canonical slice form. The unused-local warning is
+// expected and mirrors the existing collection fixtures.
+module main
+
+// main declares a local with an explicit slice annotation; the compile
+// failure occurs when that annotated type is lowered.
+fn main() {
+    var xs: []int
+}

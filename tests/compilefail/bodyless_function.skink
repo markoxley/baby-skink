@@ -1,0 +1,23 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/bodyless_function.skink
+// Purpose: Compile-fail fixture: a non-extern function declaration without a body must not become a C definition that falls off the end; baby-skink requires an empty block or explicit extern declaration.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+fn missing() -> int
+
+// main calls the bodyless declaration so the invalid lowering would be
+// observable if declaration scanning failed to reject it.
+fn main() -> int {
+    return missing()
+}

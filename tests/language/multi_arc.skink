@@ -1,0 +1,94 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/multi_arc.skink
+// Purpose: Regression test for ARC cleanup when the ? operator propagates errors out of multi-return calls, including propagation inside loop bodies (owned values must be released on the early-return path).
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/io"
+import "std/errors"
+
+extern fn skink_rc_live() -> int
+
+// makeText returns an owned string or an error wrapping it, forcing ARC
+// decisions on both tuple arms.
+fn makeText(ok: bool) -> (string, errors.Error) {
+    s := "abc" + "def"
+    if !ok {
+        return "", errors.New(s)
+    }
+    return s, errors.None()
+}
+
+// propagate uses ? inside a function returning only an error, exercising
+// cleanup of owned locals on the propagation path.
+fn propagate(ok: bool) -> errors.Error {
+    prefix := "pre" + "fix"
+    s := makeText(ok)?
+    if prefix + s != "prefixabcdef" {
+        return errors.New("wrong-length")
+    }
+    return errors.None()
+}
+
+// propagateInLoop exercises ? propagation out of a loop body, where owned
+// per-iteration values must be released exactly once.
+fn propagateInLoop(ok: bool) -> errors.Error {
+    for i := 0; i < 2; i = i + 1 {
+        prefix := "loop" + "x"
+        s := makeText(ok)?
+        if prefix + s != "loopxabcdef" {
+            return errors.New("wrong-loop-value")
+        }
+    }
+    return errors.None()
+}
+
+// exercise runs success and error propagation scenarios and returns
+// non-zero on mismatch.
+fn exercise() -> int {
+    err := propagate(true)
+    if err != nil {
+        io.PrintLine("unexpected-error")
+        return 1
+    }
+    err = propagate(false)
+    if err == nil {
+        io.PrintLine("missing-error")
+        return 1
+    }
+    io.PrintLine(err.Error())
+    err = propagateInLoop(true)
+    if err != nil {
+        io.PrintLine("unexpected-loop-error")
+        return 1
+    }
+    err = propagateInLoop(false)
+    if err == nil {
+        io.PrintLine("missing-loop-error")
+        return 1
+    }
+    return 0
+}
+
+// main runs the exercise and fails if any owned value leaks.
+fn main() -> int {
+    if exercise() != 0 {
+        return 1
+    }
+    if skink_rc_live() != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("multi-arc-ok")
+    return 0
+}

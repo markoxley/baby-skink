@@ -1,0 +1,2 @@
+tests/compilefail/error_interface_type.skink 21:12: warning: unused variable "e"
+tests/compilefail/error_interface_type.skink:20:5: error: unsupported or unknown type 'error'

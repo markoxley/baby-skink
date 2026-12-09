@@ -1,0 +1,1 @@
+-O binary -R .eeprom /home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/test/binfake-prog /home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/test/binfake-prog.bin

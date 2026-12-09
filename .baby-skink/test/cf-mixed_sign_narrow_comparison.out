@@ -1,0 +1,1 @@
+tests/compilefail/mixed_sign_narrow_comparison.skink 25:17: cannot compare signed and unsigned integer operands without explicit cast

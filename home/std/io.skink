@@ -1,0 +1,52 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    home/std/io.skink
+// Purpose: std/io subset for baby-skink MCU programs. The C emitter recognizes these entry points and maps them to the runtime.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// std/io subset for baby-skink MCU programs.
+// The C emitter recognizes these entry points and maps them to the runtime.
+module io
+
+// skink_print_str is the runtime hook writing a string to the board console.
+extern fn skink_print_str(s: string)
+// skink_print_nl is the runtime hook writing a newline to the board console.
+extern fn skink_print_nl()
+// skink_itoa is the runtime hook converting a 32-bit integer to decimal text.
+extern fn skink_itoa(v: int) -> string
+// skink_itoa64 is the runtime hook converting a 64-bit integer to decimal text.
+extern fn skink_itoa64(v: int64) -> string
+
+// Print writes a string without a trailing newline.
+pub fn Print(s: string) {
+    skink_print_str(s)
+}
+
+// PrintLine writes a string followed by a newline.
+pub fn PrintLine(s: string) {
+    skink_print_str(s)
+    skink_print_nl()
+}
+
+// PrintErrorLine currently shares the board console with PrintLine.
+pub fn PrintErrorLine(s: string) {
+    PrintLine(s)
+}
+
+// Itoa converts a 32-bit integer to decimal text.
+pub fn Itoa(v: int) -> string {
+    return skink_itoa(v)
+}
+
+// Itoa64 converts a 64-bit integer to decimal text.
+pub fn Itoa64(v: int64) -> string {
+    return skink_itoa64(v)
+}

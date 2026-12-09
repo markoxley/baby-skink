@@ -1,0 +1,5 @@
+tests/compilefail/generic_function.skink:22:1: error: generic functions and monomorphized instantiations are not yet implemented in the C emitter
+tests/compilefail/generic_function.skink: error: generic functions and monomorphized instantiations are not yet implemented in the C emitter
+tests/compilefail/generic_function.skink:22:1: error: unsupported or unknown type 'T'
+tests/compilefail/generic_function.skink:22:1: error: unsupported or unknown type 'T'
+tests/compilefail/generic_function.skink:30:25: error: generic calls is not yet implemented in the C emitter

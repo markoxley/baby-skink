@@ -1,0 +1,27 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/host_select.skink
+// Purpose: Compile-fail fixture: the host board advertises threads, so a canonically valid select statement must bypass the capability gate and fail with the implementation diagnostic "select is not yet implemented in the C emitter".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// A default-only select keeps this fixture focused on select itself rather
+// than channel construction.
+module main
+
+// main uses a canonically valid select statement, which bypasses the host
+// capability gate but is unimplemented in the C emitter; the compile
+// failure occurs here.
+fn main() {
+    select {
+        default:
+            println("no channel case selected")
+    }
+}

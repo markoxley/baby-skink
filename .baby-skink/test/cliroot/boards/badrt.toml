@@ -1,0 +1,7 @@
+[identity]
+name = "badrt"
+extends = "host"
+arch = "host"
+
+[artifact]
+runtime_sources = ["runtime/does-not-exist.c"]

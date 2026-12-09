@@ -1,0 +1,25 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/host_spawn.skink
+// Purpose: Compile-fail fixture: spawn is canonical Skink and the host board advertises threads, but no threading runtime or backend exists yet, so the failure must be an explicit unimplemented diagnostic rather than capability rejection.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+fn work() {
+}
+
+// main attempts to spawn work. Because the host target has the threads
+// capability, this fixture isolates the implementation gap rather than the
+// board-capability gate.
+fn main() {
+    spawn work()
+}

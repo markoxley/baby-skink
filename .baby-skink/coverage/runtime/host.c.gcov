@@ -1,0 +1,195 @@
+        -:    0:Source:/home/mark/Projects/skink-lang/tools/baby-skink/runtime/core/host.c
+        -:    0:Graph:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/host.gcno
+        -:    0:Data:/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/coverage/runtime/obj/host.gcda
+        -:    0:Runs:11
+        -:    1:/* Copyright 2026 Mark Oxley. All rights reserved.
+        -:    2: *
+        -:    3: * Project: baby-skink — MCU-targeting Skink compiler: reuses the
+        -:    4: *          canonical Skink resolver and type checker, lowers checked
+        -:    5: *          programs to portable C99, and links them with this modular
+        -:    6: *          board-specific runtime through the target's vendor toolchain.
+        -:    7: *
+        -:    8: * File:    runtime/core/host.c
+        -:    9: * Purpose: Host (Linux/POSIX) platform layer for the baby-skink runtime:
+        -:   10: *          implements the platform hooks (skink_out_byte,
+        -:   11: *          skink_platform_alloc/free, skink_platform_halt), the timing
+        -:   12: *          board hooks (millis/micros/delays), and harmless no-op
+        -:   13: *          gpio/uart shims so that generated programs can compile and
+        -:   14: *          run on a development machine with `cc -std=c99`. Output goes
+        -:   15: *          to stdout; memory is plain malloc/free; panic exits the
+        -:   16: *          process after flushing.
+        -:   17: * Author:  Mark Oxley
+        -:   18: * Created: 2026
+        -:   19: *
+        -:   20: * SPDX-License-Identifier: MIT
+        -:   21: *
+        -:   22: * See the LICENSE file in the repository root for the full license text.
+        -:   23: *
+        -:   24: * NOTE: this file is compiled ONLY for host builds. MCU targets provide
+        -:   25: * their own implementations of these symbols under runtime/arch. Do not
+        -:   26: * add host-only assumptions to any other core file.
+        -:   27: */
+        -:   28:/* POSIX feature macro must precede ALL system includes so that
+        -:   29: * clock_gettime/nanosleep/CLOCK_MONOTONIC are visible under -std=c99. */
+        -:   30:#if !defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 200809L
+        -:   31:#undef _POSIX_C_SOURCE
+        -:   32:#define _POSIX_C_SOURCE 200809L
+        -:   33:#endif
+        -:   34:
+        -:   35:#if !defined(__AVR__)
+        -:   36:
+        -:   37:#include "../include/skink_rt.h"
+        -:   38:
+        -:   39:#include <stdio.h>
+        -:   40:#include <stdlib.h>
+        -:   41:#include <time.h>
+        -:   42:
+        -:   43:/* ---- platform hooks ---------------------------------------------- */
+        -:   44:
+        -:   45:/* Emit one byte to stdout. */
+function skink_out_byte called 1329 returned 100% blocks executed 100%
+     1329:   46:void skink_out_byte(uint8_t b) {
+     1329:   47:    (void)fputc((int)b, stdout);
+call    0 returned 100%
+     1329:   48:}
+        -:   49:
+        -:   50:/* Raw allocation hook backed by malloc. */
+function skink_platform_alloc called 333 returned 100% blocks executed 100%
+      333:   51:void *skink_platform_alloc(size_t n) {
+      333:   52:    return malloc(n);
+        -:   53:}
+        -:   54:
+        -:   55:/* Raw free hook backed by free. */
+function skink_platform_free called 330 returned 100% blocks executed 100%
+      330:   56:void skink_platform_free(void *p) {
+      330:   57:    free(p);
+      330:   58:}
+        -:   59:
+        -:   60:/* Halt hook: flush pending output, then exit the process nonzero. */
+function skink_platform_halt called 10 returned 0% blocks executed 100%
+       10:   61:void skink_platform_halt(void) {
+       10:   62:    fflush(stdout);
+call    0 returned 100%
+       10:   63:    exit(1);
+        -:   64:}
+        -:   65:
+        -:   66:/* ---- timing ------------------------------------------------------- */
+        -:   67:
+        -:   68:/* Monotonic clock readout in microseconds; panics if the clock fails. */
+function skink_host_now_us called 407 returned 100% blocks executed 100%
+      407:   69:static int64_t skink_host_now_us(void) {
+        -:   70:    struct timespec ts;
+      407:   71:    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+call    0 returned 100%
+branch  1 taken 1% (fallthrough)
+branch  2 taken 100%
+        1:   72:        skink_panic_cstr("skink: clock_gettime failed");
+call    0 returned 0%
+        -:   73:    }
+      406:   74:    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+        -:   75:}
+        -:   76:
+        -:   77:/* Sleep at least `ms` milliseconds, resuming across interruptions. */
+function skink_delay_ms called 1 returned 100% blocks executed 80%
+        1:   78:void skink_delay_ms(uint32_t ms) {
+        -:   79:    struct timespec ts;
+        1:   80:    ts.tv_sec = (time_t)(ms / 1000u);
+        1:   81:    ts.tv_nsec = (long)((ms % 1000u) * 1000000u);
+        1:   82:    while (nanosleep(&ts, &ts) != 0) {
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+        -:   83:        /* interrupted: resume with remaining time */
+        -:   84:    }
+        1:   85:}
+        -:   86:
+        -:   87:/* Sleep at least `us` microseconds, resuming across interruptions. */
+function skink_delay_us called 1 returned 100% blocks executed 80%
+        1:   88:void skink_delay_us(uint32_t us) {
+        -:   89:    struct timespec ts;
+        1:   90:    ts.tv_sec = (time_t)(us / 1000000u);
+        1:   91:    ts.tv_nsec = (long)((us % 1000000u) * 1000u);
+        1:   92:    while (nanosleep(&ts, &ts) != 0) {
+call    0 returned 100%
+branch  1 taken 0% (fallthrough)
+branch  2 taken 100%
+        -:   93:        /* resume */
+        -:   94:    }
+        1:   95:}
+        -:   96:
+        -:   97:/* Milliseconds on the monotonic clock. */
+function skink_millis called 204 returned 100% blocks executed 100%
+      204:   98:int64_t skink_millis(void) {
+      204:   99:    return skink_host_now_us() / 1000LL;
+call    0 returned 100%
+        -:  100:}
+        -:  101:
+        -:  102:/* Microseconds on the monotonic clock. */
+function skink_micros called 203 returned 100% blocks executed 100%
+      203:  103:int64_t skink_micros(void) {
+      203:  104:    return skink_host_now_us();
+call    0 returned 100%
+        -:  105:}
+        -:  106:
+        -:  107:/* ---- board init ---------------------------------------------------- */
+        -:  108:
+        -:  109:/* Board init hook: nothing to initialise on the host. */
+function skink_board_init called 1 returned 100% blocks executed 100%
+        1:  110:void skink_board_init(void) {
+        -:  111:    /* nothing to initialise on the host */
+        1:  112:}
+        -:  113:
+        -:  114:/* ---- gpio/uart host shims ------------------------------------------
+        -:  115: * These are deliberately no-ops rather than incorrect emulations: on
+        -:  116: * the host there are no pins, and UART byte I/O is approximated by
+        -:  117: * stdout only for writes. Programs that depend on real pin behaviour
+        -:  118: * must run on a target board.
+        -:  119: */
+        -:  120:
+        -:  121:/* No-op pin mode shim. */
+function skink_pin_mode called 1 returned 100% blocks executed 100%
+        1:  122:void skink_pin_mode(int32_t pin, int32_t mode) {
+        -:  123:    (void)pin;
+        -:  124:    (void)mode;
+        1:  125:}
+        -:  126:
+        -:  127:/* No-op pin write shim. */
+function skink_pin_write called 2 returned 100% blocks executed 100%
+        2:  128:void skink_pin_write(int32_t pin, int32_t v) {
+        -:  129:    (void)pin;
+        -:  130:    (void)v;
+        2:  131:}
+        -:  132:
+        -:  133:/* Pin read shim: always reports low. */
+function skink_pin_read called 3 returned 100% blocks executed 100%
+        3:  134:int32_t skink_pin_read(int32_t pin) {
+        -:  135:    (void)pin;
+        3:  136:    return 0;
+        -:  137:}
+        -:  138:
+        -:  139:/* No-op UART init shim. */
+function skink_uart_init called 1 returned 100% blocks executed 100%
+        1:  140:void skink_uart_init(int32_t baud) {
+        -:  141:    (void)baud;
+        1:  142:}
+        -:  143:
+        -:  144:/* UART write shim: forwards the byte to stdout. */
+function skink_uart_write_byte called 3 returned 100% blocks executed 100%
+        3:  145:void skink_uart_write_byte(int32_t b) {
+        3:  146:    (void)fputc((int)(b & 0xFF), stdout);
+call    0 returned 100%
+        3:  147:}
+        -:  148:
+        -:  149:/* UART read shim: never has input. */
+function skink_uart_read_byte called 1 returned 100% blocks executed 100%
+        1:  150:int32_t skink_uart_read_byte(void) {
+        1:  151:    return -1; /* no input stream wired up on the host shim */
+        -:  152:}
+        -:  153:
+        -:  154:/* UART availability shim: always empty. */
+function skink_uart_available called 1 returned 100% blocks executed 100%
+        1:  155:int32_t skink_uart_available(void) {
+        1:  156:    return 0;
+        -:  157:}
+        -:  158:
+        -:  159:#endif /* !__AVR__ */

@@ -1,0 +1,51 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    home/mcu/gpio.skink
+// Purpose: mcu/gpio — digital GPIO for baby-skink MCU targets.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// mcu/gpio — digital GPIO for baby-skink MCU targets.
+module gpio
+
+// Pin modes match Arduino constants.
+pub const PIN_INPUT = 0
+pub const PIN_OUTPUT = 1
+pub const PIN_PULLUP = 2
+
+pub const LOW = 0
+pub const HIGH = 1
+
+// skink_pin_mode is the runtime hook configuring a pin's direction.
+extern fn skink_pin_mode(pin: int, mode: int)
+// skink_pin_write is the runtime hook driving a pin HIGH or LOW.
+extern fn skink_pin_write(pin: int, v: int)
+// skink_pin_read is the runtime hook sampling a pin's level.
+extern fn skink_pin_read(pin: int) -> int
+
+// Mode configures a pin's direction.
+pub fn Mode(pin: int, mode: int) {
+    skink_pin_mode(pin, mode)
+}
+
+// Write drives a pin HIGH or LOW.
+pub fn Write(pin: int, v: int) {
+    skink_pin_write(pin, v)
+}
+
+// Read returns the pin's current level.
+pub fn Read(pin: int) -> int {
+    return skink_pin_read(pin)
+}
+
+// Toggle inverts the pin's output level.
+pub fn Toggle(pin: int) {
+    skink_pin_write(pin, 1 - skink_pin_read(pin))
+}

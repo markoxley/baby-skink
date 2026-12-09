@@ -1,0 +1,29 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/await_expression.skink
+// Purpose: Compile-fail fixture: await is canonical Skink for joining a future produced by async, but baby-skink has no future representation or blocking lowerer and must report "await is not yet implemented in the C emitter" instead of treating it as a synchronous no-op.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Nesting async inside await is accepted by the canonical checker and lets
+// this fixture isolate the outer await diagnostic from a future variable.
+module main
+
+// answer is a valid canonical async target returning one integer result.
+fn answer() -> int {
+    return 42
+}
+
+// main awaits the future produced inline by async answer(); the compile
+// failure occurs at the await expression.
+fn main() {
+    x := await async answer()
+    println(x)
+}

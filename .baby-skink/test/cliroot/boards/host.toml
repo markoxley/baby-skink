@@ -1,0 +1,55 @@
+# host — baby-skink smoke target: plain libc, malloc-backed RC, stdout.
+# Compiles with the system C compiler; full language capabilities.
+
+[identity]
+name = "host"
+mcu = ""
+arch = "host"
+family = "host"
+vendor = "generic"
+
+# Host memory is effectively unbounded, so [resources] sizes are simply
+# omitted — validation treats absent keys as "no constraint".
+[resources]
+
+[capabilities]
+threads = true
+float_fmt = true
+progmem = false
+no_std = false
+
+[memory]
+# 0 means: use the platform default / unbounded.
+pool_bytes = 0
+heap_bytes = 0
+stack_bytes = 0
+
+[peripherals]
+gpio_count = 0
+uart_count = 0
+spi_count = 0
+i2c_count = 0
+pwm_channels = 0
+adc_channels = 0
+
+[toolchain]
+cc = "cc"
+cflags = ["-std=c99", "-O2"]
+ldflags = []
+
+[artifact]
+format = "elf"
+entry = "main"
+runtime_sources = [
+    "runtime/core/skink_str.c",
+    "runtime/core/skink_print.c",
+    "runtime/core/skink_mem.c",
+    "runtime/core/skink_panic.c",
+    "runtime/core/host.c",
+]
+
+# Host binaries run directly; nothing to flash.
+[flash]
+tool = ""
+command = ""
+port = ""

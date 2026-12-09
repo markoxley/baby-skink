@@ -1,0 +1,348 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    baby_skink.skink
+// Purpose: baby-skink compiler driver: command-line parsing, board profile
+//          loading, frontend/emitter orchestration, C compilation, artifact
+//          generation (elf/hex/bin), memory budget enforcement, and flashing.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/os"
+import "std/fs"
+import "std/str"
+import "std/strconv"
+import "pkg/babyhome"
+import "pkg/board"
+import "pkg/frontend"
+import "pkg/emit_c"
+import "pkg/toolchain"
+
+// usage prints the command-line synopsis and returns a non-zero exit
+// status suitable for use as the program exit code.
+fn usage() -> int {
+    println("usage: baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <dev>] <file.skink>")
+    println("       baby-skink --list-boards")
+    println("       baby-skink --board-info <name>")
+    println("       baby-skink --list-caps <name>")
+    return 1
+}
+
+// printErrors writes each diagnostic message in errs to stdout, one per line.
+fn printErrors(errs: []string) {
+    for i := 0; i < len(errs); i = i + 1 {
+        println(errs[i])
+    }
+}
+
+// makeTarget converts a parsed board.Board profile into the emit_c.Target
+// structure consumed by the C emitter, pulling peripheral counts from the
+// profile's peripheral table.
+fn makeTarget(prof: board.Board) -> emit_c.Target {
+    t := emit_c.Target{}
+    t.name = prof.Name
+    t.cc = prof.CC
+    t.cflags = prof.CFlags
+    t.ldflags = prof.LDFlags
+    t.runtime = prof.RuntimeSources
+    t.progmem = prof.Progmem
+    t.threads = prof.Threads
+    t.noStd = prof.NoStd
+    t.entry = prof.Entry
+    t.gpioCount = board.IntValue(prof, "peripherals.gpio_count", 0)
+    t.uartCount = board.IntValue(prof, "peripherals.uart_count", 0)
+    return t
+}
+
+// objcopyFor returns the objcopy binary appropriate for the board's
+// architecture (avr-objcopy for AVR targets, plain objcopy otherwise).
+fn objcopyFor(prof: board.Board) -> string {
+    if str.Equal(prof.Arch, "avr") {
+        return "avr-objcopy"
+    }
+    return "objcopy"
+}
+
+// sizeToolFor returns the size(1) binary appropriate for the board's
+// architecture (avr-size for AVR targets, plain size otherwise).
+fn sizeToolFor(prof: board.Board) -> string {
+    if str.Equal(prof.Arch, "avr") {
+        return "avr-size"
+    }
+    return "size"
+}
+
+// runFlash flashes the built artifact to the board using the flash command
+// template declared in the board profile. Variables $OUT, $ELF, $ARTIFACT,
+// and $PORT in the template are substituted before execution. The port
+// argument overrides the profile's default flash port.
+fn runFlash(prof: board.Board, out: string, artifact: string, port: string) -> int {
+    if !board.Flashable(prof) || str.Len(prof.FlashCommand) == 0 {
+        println("error: board '" + prof.Name + "' does not define a flash command")
+        return 1
+    }
+    p := port
+    if str.Len(p) == 0 {
+        p = prof.FlashPort
+    }
+    if str.Len(p) == 0 {
+        println("error: no flash port supplied; use --port <dev>")
+        return 1
+    }
+    if !toolchain.Available(prof.FlashTool) {
+        println("error: flash tool '" + prof.FlashTool + "' was not found in PATH")
+        return 1
+    }
+    cmd := str.Replace(prof.FlashCommand, "$OUT", out)
+    cmd = str.Replace(cmd, "$ELF", out)
+    cmd = str.Replace(cmd, "$ARTIFACT", artifact)
+    cmd = str.Replace(cmd, "$PORT", p)
+    argv := toolchain.splitWords(cmd)
+    if len(argv) == 0 {
+        println("error: board has an empty flash command")
+        return 1
+    }
+    return toolchain.Run(argv)
+}
+
+// runtimeSourceError verifies that every runtime source file referenced by
+// the board profile exists (relative to root when not absolute) and returns
+// a descriptive error string for the first missing file, or "" if all exist.
+fn runtimeSourceError(prof: board.Board, root: string) -> string {
+    for i := 0; i < len(prof.RuntimeSources); i = i + 1 {
+        src := prof.RuntimeSources[i]
+        p := src
+        if !str.StartsWith(p, "/") {
+            p = root + "/" + p
+        }
+        if !fs.IsFile(p) {
+            return "board '" + prof.Name + "' references missing runtime source: " + src
+        }
+    }
+    return ""
+}
+
+// sizeError enforces the flash/RAM budgets declared by the board profile.
+// text+data consume flash because initialized data is copied from flash on
+// startup; data+bss consume SRAM. Unconstrained (zero) resources are skipped.
+fn sizeError(prof: board.Board, elf: string) -> string {
+    if prof.FlashBytes <= 0 && prof.RAMBytes <= 0 {
+        return ""
+    }
+    tool := sizeToolFor(prof)
+    if !toolchain.Available(tool) {
+        return "size tool '" + tool + "' was not found in PATH; cannot validate board memory limits"
+    }
+    text, data, bss, ok := toolchain.Measure(tool, elf)
+    if !ok {
+        return "could not parse '" + tool + "' output; cannot validate board memory limits"
+    }
+    flashUsed := text + data
+    ramUsed := data + bss
+    if prof.FlashBytes > 0 && flashUsed > prof.FlashBytes {
+        return "program uses " + strconv.Itoa(flashUsed) + " bytes of flash (limit " + strconv.Itoa(prof.FlashBytes) + ")"
+    }
+    if prof.RAMBytes > 0 && ramUsed > prof.RAMBytes {
+        return "program uses " + strconv.Itoa(ramUsed) + " bytes of static RAM (limit " + strconv.Itoa(prof.RAMBytes) + ")"
+    }
+    return ""
+}
+
+// printBoardInfo prints the key fields of a board profile for the
+// --board-info command.
+fn printBoardInfo(prof: board.Board) {
+    println("name: " + prof.Name)
+    println("mcu: " + prof.MCU)
+    println("arch: " + prof.Arch)
+    println("family: " + prof.Family)
+    println("cc: " + prof.CC)
+    println("entry: " + prof.Entry)
+    println("artifact: " + prof.ArtifactFormat)
+    println("profile: " + prof.File)
+}
+
+// boolText renders a boolean as the string "true" or "false".
+fn boolText(v: bool) -> string {
+    if v {
+        return "true"
+    }
+    return "false"
+}
+
+// printCaps prints the board's capability flags for the --list-caps command.
+fn printCaps(prof: board.Board) {
+    println("threads=" + boolText(board.Capability(prof, "threads")))
+    println("float_fmt=" + boolText(board.Capability(prof, "float_fmt")))
+    println("progmem=" + boolText(board.Capability(prof, "progmem")))
+    println("no_std=" + boolText(board.Capability(prof, "no_std")))
+}
+
+// main is the baby-skink driver entry point: it parses command-line flags,
+// handles the informational commands (--list-boards, --board-info,
+// --list-caps), compiles the entry source file through the frontend and C
+// emitter, invokes the board's C toolchain, enforces the board's memory
+// budgets, produces the requested artifact format, and optionally flashes it.
+fn main() -> int {
+    boardName := "host"
+    out := "a.out"
+    entry := ""
+    emitC := false
+    checkOnly := false
+    listBoards := false
+    flash := false
+    port := ""
+    infoBoard := ""
+    capsBoard := ""
+
+    root := babyhome.Root()
+    os.Setenv("BABY_SKINK_HOME", root)
+
+    raw := os.Args()
+    for i := 1; i < len(raw); i = i + 1 {
+        a := raw[i]
+        if (a == "-board" || a == "--board") && i + 1 < len(raw) {
+            i = i + 1
+            boardName = raw[i]
+        } else if (a == "-o" || a == "--output") && i + 1 < len(raw) {
+            i = i + 1
+            out = raw[i]
+        } else if a == "-emit-c" || a == "--emit-c" {
+            emitC = true
+        } else if a == "-check" || a == "--check" {
+            checkOnly = true
+        } else if a == "--flash" || a == "-flash" {
+            flash = true
+        } else if (a == "--port" || a == "-port") && i + 1 < len(raw) {
+            i = i + 1
+            port = raw[i]
+        } else if a == "-h" || a == "--help" || a == "help" {
+            return usage()
+        } else if a == "--list-boards" || a == "-list-boards" {
+            listBoards = true
+        } else if a == "--board-info" && i + 1 < len(raw) {
+            i = i + 1
+            infoBoard = raw[i]
+        } else if a == "--list-caps" && i + 1 < len(raw) {
+            i = i + 1
+            capsBoard = raw[i]
+        } else {
+            entry = a
+        }
+    }
+
+    if listBoards {
+        names := board.Boards()
+        for i := 0; i < len(names); i = i + 1 {
+            println(names[i])
+        }
+        return 0
+    }
+    if str.Len(infoBoard) > 0 {
+        prof, err := board.Load(infoBoard)
+        if str.Len(err) > 0 {
+            println(err)
+            return 1
+        }
+        printBoardInfo(prof)
+        return 0
+    }
+    if str.Len(capsBoard) > 0 {
+        prof, err := board.Load(capsBoard)
+        if str.Len(err) > 0 {
+            println(err)
+            return 1
+        }
+        printCaps(prof)
+        return 0
+    }
+    if str.Len(entry) == 0 {
+        return usage()
+    }
+
+    prof, loadErr := board.Load(boardName)
+    if str.Len(loadErr) > 0 {
+        println(loadErr)
+        return 1
+    }
+    target := makeTarget(prof)
+    rtErr := runtimeSourceError(prof, root)
+    if str.Len(rtErr) > 0 {
+        println("error: " + rtErr)
+        return 1
+    }
+
+    prog, frontErrs := frontend.Load(entry, babyhome.ModuleHome())
+    if len(frontErrs) > 0 {
+        printErrors(frontErrs)
+        return 1
+    }
+    csrc, emitErrs := emit_c.EmitProgram(prog, "main", target)
+    if len(emitErrs) > 0 {
+        printErrors(emitErrs)
+        return 1
+    }
+    if checkOnly {
+        return 0
+    }
+    if emitC {
+        print(csrc)
+        return 0
+    }
+
+    if !toolchain.Available(prof.CC) {
+        println("error: target C compiler '" + prof.CC + "' was not found in PATH for board '" + boardName + "'")
+        println("hint: install the board toolchain or choose a different board; generated C is still available with --emit-c")
+        return 1
+    }
+
+    cpath := out + ".c"
+    werr := fs.WriteAll(cpath, csrc)
+    if werr.message != "" {
+        println("error: cannot write " + cpath)
+        return 1
+    }
+    rc := toolchain.CompileC(prof.CC, prof.CFlags, prof.LDFlags, target.runtime, cpath, out, root)
+    if rc != 0 {
+        println("error: target C compiler failed with status " + strconv.Itoa(rc))
+        return 1
+    }
+    szErr := sizeError(prof, out)
+    if str.Len(szErr) > 0 {
+        println("error: " + szErr)
+        return 1
+    }
+    artifact := out
+    if str.Equal(prof.ArtifactFormat, "hex") || str.Equal(prof.ArtifactFormat, "bin") {
+        objcopy := objcopyFor(prof)
+        if !toolchain.Available(objcopy) {
+            println("error: object-copy tool '" + objcopy + "' was not found in PATH for artifact format '" + prof.ArtifactFormat + "'")
+            return 1
+        }
+        if str.Equal(prof.ArtifactFormat, "hex") {
+            artifact = out + ".hex"
+            rc = toolchain.ObjcopyHex(objcopy, out, artifact)
+        } else {
+            artifact = out + ".bin"
+            rc = toolchain.ObjcopyBin(objcopy, out, artifact)
+        }
+        if rc != 0 {
+            println("error: objcopy failed with status " + strconv.Itoa(rc))
+            return 1
+        }
+    } else if !str.Equal(prof.ArtifactFormat, "elf") {
+        println("error: unsupported artifact format '" + prof.ArtifactFormat + "'")
+        return 1
+    }
+    if flash {
+        return runFlash(prof, out, artifact, port)
+    }
+    return 0
+}

@@ -1,0 +1,23 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/uno_channel.skink
+// Purpose: Compile-fail fixture: the Arduino Uno profile lacks the threads capability, so channel creation must be rejected.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+// main creates a channel, which requires the threads capability the Uno
+// lacks, so compilation must fail.
+fn main() -> int {
+    ch := make(chan<int>, 1)
+    ch <- 1
+    return 0
+}

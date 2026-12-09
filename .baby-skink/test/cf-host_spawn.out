@@ -1,0 +1,1 @@
+tests/compilefail/host_spawn.skink:24:5: error: spawn is not yet implemented in the C emitter

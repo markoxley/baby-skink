@@ -1,0 +1,8 @@
+[identity]
+name = "flashtoolmissing"
+extends = "flashfake"
+arch = "host"
+
+[flash]
+tool = "/definitely/missing-baby-skink-flash"
+port = "/dev/default0"

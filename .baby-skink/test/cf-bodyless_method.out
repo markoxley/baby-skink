@@ -1,0 +1,1 @@
+tests/compilefail/bodyless_method.skink:17:1: error: method 'Raw' has no body; use an empty block or a top-level extern function

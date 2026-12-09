@@ -1,0 +1,45 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    home/mcu/uart.skink
+// Purpose: mcu/uart — board console UART for baby-skink MCU targets.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// mcu/uart — board console UART for baby-skink MCU targets.
+module uart
+
+// skink_uart_init is the runtime hook configuring the console UART baud rate.
+extern fn skink_uart_init(baud: int)
+// skink_uart_write_byte is the runtime hook transmitting one byte.
+extern fn skink_uart_write_byte(b: int)
+// skink_uart_read_byte is the runtime hook returning the next received byte or -1.
+extern fn skink_uart_read_byte() -> int
+// skink_uart_available is the runtime hook reporting buffered byte availability.
+extern fn skink_uart_available() -> int
+
+// Init configures the console UART at the given baud rate.
+pub fn Init(baud: int) {
+    skink_uart_init(baud)
+}
+
+// WriteByte sends one byte.
+pub fn WriteByte(b: int) {
+    skink_uart_write_byte(b)
+}
+
+// ReadByte returns the next received byte, or -1 when none.
+pub fn ReadByte() -> int {
+    return skink_uart_read_byte()
+}
+
+// Available reports whether bytes are buffered.
+pub fn Available() -> int {
+    return skink_uart_available()
+}

@@ -1,0 +1,12 @@
+[identity]
+name = "flashfake"
+extends = "host"
+arch = "host"
+
+[toolchain]
+cc = "/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/test/fakebin/fakecc"
+
+[flash]
+tool = "/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/test/fakebin/fakeflash"
+command = "/home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/test/fakebin/fakeflash --port $PORT --elf $ELF --artifact $ARTIFACT --out $OUT"
+port = ""

@@ -1,0 +1,1 @@
+tests/compilefail/embed_declaration.skink:21:1: error: embed declarations are not yet implemented in the C emitter

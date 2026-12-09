@@ -1,0 +1,24 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/map_literal.skink
+// Purpose: Compile-fail fixture: typed map literals are outside the canonical parser's currently accepted grammar, so compilation must fail in the shared frontend with unexpected-token diagnostics before baby-skink's emitter can consider the construct; this fixture guards that no malformed map literal is silently accepted or lowered.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Canonical Skink currently documents map[k]v{...} literals as unsupported by
+// the parser, so the expected failure is a frontend parse failure rather than
+// the C emitter's unreachable map-literal fallback.
+module main
+
+// main uses a typed map literal, which is outside the canonical parser's
+// accepted grammar; the frontend parse failure occurs here.
+fn main() {
+    m := map[string]int{"a": 1}
+}

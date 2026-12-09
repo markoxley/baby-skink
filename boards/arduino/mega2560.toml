@@ -1,0 +1,24 @@
+# Arduino Mega 2560 — ATmega2560 board profile.
+# Inherits the avr/atmega2560 MCU profile; overrides board identity,
+# Arduino pin metadata, and the wiring-protocol flash command.
+
+[identity]
+name = "mega2560"
+extends = "avr/atmega2560"
+mcu = "atmega2560"
+arch = "avr"
+family = "arduino"
+vendor = "Arduino"
+
+[peripherals]
+# Mega 2560: 54 digital + 16 analog pins, 15 PWM channels.
+gpio_count = 70
+digital_pin_count = 54
+analog_pin_count = 16
+onboard_led_pin = 13
+
+[flash]
+# The Mega 2560 bootloader speaks the wiring (stk500v2) protocol.
+tool = "avrdude"
+command = "avrdude -c wiring -p atmega2560 -P $PORT -b 115200 -U flash:w:$ARTIFACT:i"
+port = ""

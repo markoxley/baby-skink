@@ -1,0 +1,61 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/const_enum_while.skink
+// Purpose: Regression test for integer constants, constant blocks,
+//          payload-free enums, while loops, lexical blocks, break, and
+//          continue lowering. The exact arithmetic result proves the
+//          generated loop and block structure preserve Skink control flow.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/io"
+
+const Answer = 42
+const Negative = -5
+
+const {
+    First = 1
+    Second = -2
+}
+
+enum Color {
+    Red,
+    Green,
+}
+
+fn loopTotal() -> int {
+    total := 0
+    i := 0
+    while i < 10 {
+        i += 1
+        if i == 3 {
+            continue
+        }
+        if i == 6 {
+            break
+        }
+        {
+            total += i
+        }
+    }
+    return total
+}
+
+fn main() -> int {
+    c := Green
+    if c != 1 || loopTotal() != 12 || Answer != 42 || Negative != -5 || First != 1 || Second != -2 {
+        io.PrintLine("bad")
+        return 1
+    }
+    io.PrintLine("const-while-ok")
+    return 0
+}

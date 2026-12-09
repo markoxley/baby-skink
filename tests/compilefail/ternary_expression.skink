@@ -1,0 +1,23 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/ternary_expression.skink
+// Purpose: Compile-fail fixture: canonical Skink parses the cond ? then : else ternary form into the same if-expression family as block-form if expressions, and baby-skink must reject it with the C emitter's if-expression diagnostic rather than silently choosing C ternary semantics that may not match Skink ownership and type rules.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The two int branches type-check canonically; the failure is emitter-only.
+module main
+
+// main binds a canonical ternary expression; the compile failure occurs at
+// the expression after it is lowered to the unsupported if-expression kind.
+fn main() {
+    x := true ? 1 : 2
+    println(x)
+}

@@ -1,0 +1,1 @@
+tests/compilefail/switch_struct_subject.skink:29:5: error: switch subject type 'Pair' is not yet implemented in the C emitter

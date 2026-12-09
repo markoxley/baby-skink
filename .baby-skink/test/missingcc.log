@@ -1,0 +1,2 @@
+error: target C compiler '/definitely/missing-baby-skink-cc' was not found in PATH for board 'missingcc'
+hint: install the board toolchain or choose a different board; generated C is still available with --emit-c

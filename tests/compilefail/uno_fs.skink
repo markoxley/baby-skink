@@ -1,0 +1,27 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/uno_fs.skink
+// Purpose: Compile-fail fixture: the Arduino Uno is a no-std target without filesystem support, so std/fs use must be rejected.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/fs"
+
+// main reads a file through std/fs, unavailable on the no-std Uno target,
+// so compilation must fail.
+fn main() -> int {
+    _, err := fs.ReadAll("x")
+    if err.message != "" {
+        return 1
+    }
+    return 0
+}

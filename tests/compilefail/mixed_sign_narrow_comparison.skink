@@ -1,0 +1,28 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/mixed_sign_narrow_comparison.skink
+// Purpose: Compile-fail fixture: comparing narrow signed and unsigned integer variables is canonical syntax but is rejected by the shared canonical checker with "cannot compare signed and unsigned integer operands without explicit cast", so compilation must stop in the shared frontend before C emission.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// This is intentionally a frontend rejection: current canonical semantics do
+// not provide a variable-to-variable mixed-sign narrow comparison without an
+// explicit conversion; safe literal comparisons are covered by scalar_ops.skink.
+module main
+
+// main compares narrow signed and unsigned variables without an explicit
+// cast; the canonical checker rejection occurs here, before the C emitter.
+fn main() {
+    signed := int8(1)
+    unsigned := uint8(2)
+    if signed < unsigned {
+        println("unreachable")
+    }
+}

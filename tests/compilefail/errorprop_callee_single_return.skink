@@ -1,0 +1,36 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/errorprop_callee_single_return.skink
+// Purpose: Compile-fail fixture: the ? operator requires a callee with multiple returns whose final return is error-like; a single-return callee must be rejected by the shared canonical checker with "? requires a function that returns multiple values with error as the last" before emitter lowering.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The enclosing function correctly returns errors.Error, isolating the invalid
+// callee shape rather than the enclosing-function requirement.
+module main
+
+import "std/errors"
+
+// one deliberately returns a single value, making it an invalid callee
+// for the ? operator, which requires multiple returns ending in an error.
+fn one() -> int {
+    return 1
+}
+
+// useOne applies ? to the single-return callee one; the checker rejection
+// occurs here.
+fn useOne() -> errors.Error {
+    one()?
+    return errors.None()
+}
+
+// main is empty; the compile failure occurs in useOne.
+fn main() {
+}

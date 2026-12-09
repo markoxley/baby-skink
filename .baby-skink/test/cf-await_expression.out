@@ -1,0 +1,1 @@
+tests/compilefail/await_expression.skink:27:10: error: await is not yet implemented in the C emitter

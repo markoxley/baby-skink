@@ -1,0 +1,26 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/module_multivalue.skink
+// Purpose: Compile-fail fixture: module-scope multi-value declarations of the form a, b := 1, 2 are not accepted by the canonical Skink parser, which only recognizes multi-value short declarations inside function bodies; this fixture documents and guards the frontend's unexpected-token rejection before baby-skink lowering begins.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// This is deliberately a frontend-rejected construct rather than a valid
+// emitter-only fixture. It remains valuable because a top-level multi-value
+// declaration must never be silently misparsed as a variable, expression, or
+// malformed module declaration by baby-skink's shared frontend.
+module main
+
+first, second := 1, 2
+
+// main is empty because the parse failure occurs before any declaration or
+// statement in the function body can be considered.
+fn main() {
+}

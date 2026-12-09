@@ -1,0 +1,23 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/entry_multi_return.skink
+// Purpose: Compile-fail fixture: a multi-return entry point is valid canonical Skink but cannot be represented by baby-skink's C main/app_main wrapper, so the C emitter must report "entry function must return int or nothing".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Multi-return functions are otherwise supported; the entry-point signature is
+// the invalid part of this program.
+module main
+
+// main returns multiple values, which the board entry wrapper cannot
+// represent; the compile failure is this signature.
+fn main() -> (int, int) {
+    return 0, 1
+}

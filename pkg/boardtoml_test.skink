@@ -1,0 +1,348 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler emitting portable C99
+//          and linking through each board's direct vendor toolchain.
+//
+// File:    pkg/boardtoml_test.skink
+// Purpose: Unit tests for the boardtoml TOML-subset parser covering scalar
+//          values (strings/ints/bools), string escape handling, single-line
+//          and multi-line arrays, nested dotted section keys, comment
+//          stripping, document accessors (Has/Get/GetInt/GetBool/GetArray/
+//          KindOf/Keys), mutation helpers (Set/Merge), invalid-syntax error
+//          reporting with correct 1-based line numbers, and decimal/hex/
+//          negative integer parsing.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module boardtoml_test
+
+import "std/testing"
+import "pkg/boardtoml"
+
+// TestScalarValues verifies parsing of basic string, integer, and boolean
+// keys at the top level, including kinds and typed accessors.
+pub fn TestScalarValues() {
+    d, err := boardtoml.Parse("name = \"uno\"\ncount = 42\nenabled = true\ndisabled = false\n")
+    testing.AssertEqualString("", err, "no parse error for scalars")
+    testing.AssertEqualInt(4, len(d.Entries), "four entries parsed")
+
+    testing.AssertEqualString("uno", boardtoml.Get(d, "name", "?"), "string value unquoted")
+    testing.AssertEqualString("string", boardtoml.KindOf(d, "name"), "string kind")
+    testing.AssertEqualString("int", boardtoml.KindOf(d, "count"), "int kind")
+    testing.AssertEqualString("bool", boardtoml.KindOf(d, "enabled"), "bool kind")
+
+    testing.AssertEqualInt(42, boardtoml.GetInt(d, "count", -1), "GetInt returns parsed decimal")
+    testing.AssertTrue(boardtoml.GetBool(d, "enabled", false), "GetBool true")
+    testing.AssertFalse(boardtoml.GetBool(d, "disabled", true), "GetBool false")
+    testing.AssertTrue(boardtoml.Has(d, "name"), "Has existing key")
+    testing.AssertFalse(boardtoml.Has(d, "missing"), "Has missing key")
+}
+
+// TestDefaults verifies fallback behavior of the typed accessors for absent
+// or wrongly-typed keys.
+pub fn TestDefaults() {
+    d, err := boardtoml.Parse("name = \"uno\"\ncount = 7\n")
+    testing.AssertEqualString("", err, "no parse error")
+    testing.AssertEqualString("fallback", boardtoml.Get(d, "nope", "fallback"), "Get default for missing key")
+    testing.AssertEqualInt(99, boardtoml.GetInt(d, "nope", 99), "GetInt default for missing key")
+    testing.AssertEqualInt(99, boardtoml.GetInt(d, "name", 99), "GetInt default for non-int key")
+    testing.AssertTrue(boardtoml.GetBool(d, "nope", true), "GetBool default for missing key")
+    testing.AssertTrue(boardtoml.GetBool(d, "count", true), "GetBool default for non-bool key")
+    testing.AssertEqualString("", boardtoml.KindOf(d, "nope"), "KindOf empty for missing key")
+    testing.AssertEqualInt(0, len(boardtoml.GetArray(d, "count")), "GetArray empty for non-array key")
+    testing.AssertEqualInt(0, len(boardtoml.GetArray(d, "nope")), "GetArray empty for missing key")
+}
+
+// TestStringEscapes verifies the minimal escape set inside double-quoted
+// strings: \n, \t, \" and \\ are decoded, unknown sequences are preserved.
+pub fn TestStringEscapes() {
+    d, err := boardtoml.Parse("a = \"x\\ny\"\nb = \"t\\tend\"\nc = \"q\\\"q\"\nd = \"b\\\\c\"\ne = \"u\\ru\"\n")
+    testing.AssertEqualString("", err, "no parse error for escapes")
+    testing.AssertEqualString("x\ny", boardtoml.Get(d, "a", "?"), "\\n decodes to newline")
+    testing.AssertEqualString("t\tend", boardtoml.Get(d, "b", "?"), "\\t decodes to tab")
+    testing.AssertEqualString("q\"q", boardtoml.Get(d, "c", "?"), "\\\" decodes to quote")
+    testing.AssertEqualString("b\\c", boardtoml.Get(d, "d", "?"), "\\\\ decodes to backslash")
+    testing.AssertEqualString("u\\ru", boardtoml.Get(d, "e", "?"), "unknown escape preserved as-is")
+}
+
+// TestEmptyString verifies an empty quoted string parses to an empty value.
+pub fn TestEmptyString() {
+    d, err := boardtoml.Parse("e = \"\"\n")
+    testing.AssertEqualString("", err, "no parse error for empty string")
+    testing.AssertEqualString("", boardtoml.Get(d, "e", "x"), "empty string value")
+    testing.AssertEqualString("string", boardtoml.KindOf(d, "e"), "empty string kind")
+}
+
+// TestArraysSingleLine verifies arrays of strings and integers on one line,
+// including whitespace tolerance and empty arrays.
+pub fn TestArraysSingleLine() {
+    d, err := boardtoml.Parse("caps = [\"gpio\", \"uart\"]\nnums = [1, 2, 3]\nempty = []\n")
+    testing.AssertEqualString("", err, "no parse error for arrays")
+
+    caps := boardtoml.GetArray(d, "caps")
+    testing.AssertEqualInt(2, len(caps), "two caps")
+    testing.AssertEqualString("gpio", caps[0], "first cap unquoted")
+    testing.AssertEqualString("uart", caps[1], "second cap unquoted")
+
+    nums := boardtoml.GetArray(d, "nums")
+    testing.AssertEqualInt(3, len(nums), "three nums")
+    testing.AssertEqualString("1", nums[0], "int elements keep digit text")
+    testing.AssertEqualString("3", nums[2], "last int element")
+
+    testing.AssertEqualInt(0, len(boardtoml.GetArray(d, "empty")), "empty array yields empty slice")
+    testing.AssertEqualString("array", boardtoml.KindOf(d, "caps"), "array kind")
+}
+
+// TestArraysMultiline verifies array literals spanning several source lines,
+// with comments interleaved and a tolerated trailing comma.
+pub fn TestArraysMultiline() {
+    d, err := boardtoml.Parse("caps = [\n  \"gpio\",   # general IO\n  \"uart\",\n  \"spi\",\n]\n")
+    testing.AssertEqualString("", err, "no parse error for multiline array")
+    caps := boardtoml.GetArray(d, "caps")
+    testing.AssertEqualInt(3, len(caps), "three caps from multiline array")
+    testing.AssertEqualString("gpio", caps[0], "first element")
+    testing.AssertEqualString("uart", caps[1], "second element")
+    testing.AssertEqualString("spi", caps[2], "third element")
+}
+
+// TestArrayStringEscapes verifies escape decoding inside array string
+// elements, including an escaped quote that must not terminate the element.
+pub fn TestArrayStringEscapes() {
+    d, err := boardtoml.Parse("xs = [\"a\\\"b\", \"c\\\\d\"]\n")
+    testing.AssertEqualString("", err, "no parse error for escaped array strings")
+    xs := boardtoml.GetArray(d, "xs")
+    testing.AssertEqualInt(2, len(xs), "two elements")
+    testing.AssertEqualString("a\"b", xs[0], "escaped quote inside array element")
+    testing.AssertEqualString("c\\d", xs[1], "escaped backslash inside array element")
+}
+
+// TestNestedKeys verifies section headers, dotted nested sections, and the
+// resulting dotted full keys.
+pub fn TestNestedKeys() {
+    d, err := boardtoml.Parse("[board]\nname = \"uno\"\n[toolchain.avr]\ncc = \"avr-gcc\"\n[toolchain]\nflags = \"-Os\"\n")
+    testing.AssertEqualString("", err, "no parse error for sections")
+    testing.AssertEqualString("uno", boardtoml.Get(d, "board.name", "?"), "section key")
+    testing.AssertEqualString("avr-gcc", boardtoml.Get(d, "toolchain.avr.cc", "?"), "nested section key")
+    testing.AssertEqualString("-Os", boardtoml.Get(d, "toolchain.flags", "?"), "parent section key after nested")
+
+    keys := boardtoml.Keys(d)
+    testing.AssertEqualInt(3, len(keys), "three keys")
+    testing.AssertEqualString("board.name", keys[0], "first key in document order")
+    testing.AssertEqualString("toolchain.avr.cc", keys[1], "second key in document order")
+    testing.AssertEqualString("toolchain.flags", keys[2], "third key in document order")
+}
+
+// TestComments verifies that full-line and trailing comments are stripped,
+// blank lines ignored, and '#' inside a quoted string is preserved.
+pub fn TestComments() {
+    d, err := boardtoml.Parse("# leading comment\n\nname = \"un#o\" # trailing comment\n# another\nhex = 0xFF#tight comment\n")
+    testing.AssertEqualString("", err, "no parse error with comments")
+    testing.AssertEqualInt(2, len(d.Entries), "only real entries recorded")
+    testing.AssertEqualString("un#o", boardtoml.Get(d, "name", "?"), "hash inside quotes preserved")
+    testing.AssertEqualInt(255, boardtoml.GetInt(d, "hex", -1), "hex value despite tight trailing comment")
+}
+
+// TestCRLF verifies carriage returns are stripped so Windows-style line
+// endings parse identically.
+pub fn TestCRLF() {
+    d, err := boardtoml.Parse("a = 1\r\nb = \"x\"\r\n")
+    testing.AssertEqualString("", err, "no parse error for CRLF input")
+    testing.AssertEqualInt(1, boardtoml.GetInt(d, "a", -1), "int parsed with CRLF")
+    testing.AssertEqualString("x", boardtoml.Get(d, "b", "?"), "string parsed with CRLF")
+}
+
+// TestLineNumbers verifies entries record the correct 1-based source line
+// of their key.
+pub fn TestLineNumbers() {
+    d, err := boardtoml.Parse("\n\nfirst = 1\n[sec]\nsecond = 2\n")
+    testing.AssertEqualString("", err, "no parse error")
+    testing.AssertEqualInt(3, d.Entries[0].Line, "first entry on line 3")
+    testing.AssertEqualInt(5, d.Entries[1].Line, "second entry on line 5")
+}
+
+// TestParseIntText verifies decimal, hex, and negative integer conversion,
+// including negative hex and uppercase hex digits.
+pub fn TestParseIntText() {
+    testing.AssertEqualInt(0, boardtoml.ParseIntText("0"), "zero")
+    testing.AssertEqualInt(123, boardtoml.ParseIntText("123"), "decimal")
+    testing.AssertEqualInt(-45, boardtoml.ParseIntText("-45"), "negative decimal")
+    testing.AssertEqualInt(31, boardtoml.ParseIntText("0x1F"), "uppercase hex digits")
+    testing.AssertEqualInt(255, boardtoml.ParseIntText("0xff"), "lowercase hex digits")
+    testing.AssertEqualInt(16, boardtoml.ParseIntText("0X10"), "uppercase 0X prefix")
+    testing.AssertEqualInt(-16, boardtoml.ParseIntText("-0x10"), "negative hex")
+}
+
+// TestIntKinds verifies hex and negative literals in documents are typed as
+// ints and decoded correctly by GetInt.
+pub fn TestIntKinds() {
+    d, err := boardtoml.Parse("a = 0x20\nb = -7\nc = -0x1F\n")
+    testing.AssertEqualString("", err, "hex and negative ints are valid values")
+    testing.AssertEqualInt(32, boardtoml.GetInt(d, "a", -1), "hex int decoded")
+    testing.AssertEqualInt(-7, boardtoml.GetInt(d, "b", 0), "negative int decoded")
+    testing.AssertEqualInt(-31, boardtoml.GetInt(d, "c", 0), "negative hex int decoded")
+}
+
+// TestSet verifies insertion of new keys and in-place replacement of
+// existing keys (order preserved, value and kind updated).
+pub fn TestSet() {
+    d, err := boardtoml.Parse("a = 1\n")
+    testing.AssertEqualString("", err, "no parse error")
+    boardtoml.Set(&d, "a", "2", "int")
+    boardtoml.Set(&d, "b", "hi", "string")
+    testing.AssertEqualInt(2, len(d.Entries), "replace does not duplicate")
+    testing.AssertEqualInt(2, boardtoml.GetInt(d, "a", -1), "existing key replaced")
+    testing.AssertEqualString("hi", boardtoml.Get(d, "b", "?"), "new key inserted")
+    keys := boardtoml.Keys(d)
+    testing.AssertEqualString("a", keys[0], "original key keeps position")
+    testing.AssertEqualString("b", keys[1], "new key appended")
+}
+
+// TestMerge verifies Merge produces base entries overridden and extended by
+// the child document, with the child winning on conflicts.
+pub fn TestMerge() {
+    base, errB := boardtoml.Parse("a = 1\nb = 2\n")
+    testing.AssertEqualString("", errB, "base parses")
+    child, errC := boardtoml.Parse("b = 20\nc = 30\n")
+    testing.AssertEqualString("", errC, "child parses")
+
+    m := boardtoml.Merge(base, child)
+    testing.AssertEqualInt(3, len(m.Entries), "merged key count")
+    testing.AssertEqualInt(1, boardtoml.GetInt(m, "a", -1), "base-only key retained")
+    testing.AssertEqualInt(20, boardtoml.GetInt(m, "b", -1), "child wins conflict")
+    testing.AssertEqualInt(30, boardtoml.GetInt(m, "c", -1), "child-only key added")
+
+    keys := boardtoml.Keys(m)
+    testing.AssertEqualString("a", keys[0], "base order first")
+    testing.AssertEqualString("b", keys[1], "conflict keeps base position")
+    testing.AssertEqualString("c", keys[2], "new child key appended")
+
+    // Inputs must be unmodified by the merge.
+    testing.AssertEqualInt(2, boardtoml.GetInt(base, "b", -1), "base unchanged")
+    testing.AssertEqualInt(2, len(child.Entries), "child unchanged")
+}
+
+// TestErrorMissingEquals verifies a bare word line reports the expected '='
+// error at the correct line.
+pub fn TestErrorMissingEquals() {
+    _, err := boardtoml.Parse("ok = 1\njustaword\n")
+    testing.AssertEqualString("line 2: expected '=' after key", err, "missing equals error")
+}
+
+// TestErrorEmptyKey verifies a line starting with '=' reports an empty key.
+pub fn TestErrorEmptyKey() {
+    _, err := boardtoml.Parse("= 5\n")
+    testing.AssertEqualString("line 1: empty key", err, "empty key error")
+}
+
+// TestErrorInvalidKeyChar verifies invalid characters in keys are rejected
+// and named in the message.
+pub fn TestErrorInvalidKeyChar() {
+    _, err := boardtoml.Parse("bad key = 5\n")
+    testing.AssertEqualString("line 1: invalid character in key: bad key", err, "invalid key character error")
+}
+
+// TestErrorMissingValue verifies a key with nothing after '=' reports the
+// missing-value error.
+pub fn TestErrorMissingValue() {
+    _, err := boardtoml.Parse("x =\n")
+    testing.AssertEqualString("line 1: missing value for key: x", err, "missing value error")
+}
+
+// TestErrorUnterminatedString verifies an unterminated quoted string value
+// is rejected at its line.
+pub fn TestErrorUnterminatedString() {
+    _, err := boardtoml.Parse("x = 1\nname = \"abc\n")
+    testing.AssertEqualString("line 2: unterminated string value", err, "unterminated string error")
+}
+
+// TestErrorUnsupportedValue verifies non-scalar values such as floats are
+// rejected with the unsupported-value message.
+pub fn TestErrorUnsupportedValue() {
+    _, err := boardtoml.Parse("pi = 3.14\n")
+    testing.AssertEqualString("line 1: unsupported value for key pi: 3.14", err, "float unsupported")
+
+    _, err2 := boardtoml.Parse("x = 12abc\n")
+    testing.AssertEqualString("line 1: unsupported value for key x: 12abc", err2, "alphanumeric garbage unsupported")
+}
+
+// TestErrorMalformedSection verifies section header validation: missing
+// closing bracket, empty names, and invalid characters.
+pub fn TestErrorMalformedSection() {
+    _, err := boardtoml.Parse("[abc\n")
+    testing.AssertEqualString("line 1: malformed section header (missing ']')", err, "missing closing bracket")
+
+    _, err2 := boardtoml.Parse("[]\n")
+    testing.AssertEqualString("line 1: empty section name", err2, "empty section name")
+
+    _, err3 := boardtoml.Parse("a = 1\n[x y]\n")
+    testing.AssertEqualString("line 2: invalid character in section name: x y", err3, "invalid section character")
+}
+
+// TestErrorUnterminatedArray verifies arrays with no closing bracket across
+// the whole input report the unterminated-array error at the key's line.
+pub fn TestErrorUnterminatedArray() {
+    _, err := boardtoml.Parse("x = [1,\n 2,\n")
+    testing.AssertEqualString("line 1: unterminated array value", err, "unterminated array error")
+}
+
+// TestErrorInvalidArrayElement verifies non-string non-int array elements
+// are rejected with the element text in the message.
+pub fn TestErrorInvalidArrayElement() {
+    _, err := boardtoml.Parse("x = [1, foo]\n")
+    testing.AssertEqualString("line 1: invalid array element: foo", err, "invalid array element error")
+}
+
+// TestErrorUnterminatedArrayString verifies an unterminated string inside an
+// array is reported.
+pub fn TestErrorUnterminatedArrayString() {
+    _, err := boardtoml.Parse("x = [\"a]\n")
+    testing.AssertEqualString("line 1: unterminated string in array", err, "unterminated array string error")
+}
+
+// TestErrorDuplicateKey verifies redefining a key is rejected with the
+// dotted full key in the message.
+pub fn TestErrorDuplicateKey() {
+    _, err := boardtoml.Parse("a = 1\na = 2\n")
+    testing.AssertEqualString("line 2: duplicate key: a", err, "duplicate top-level key")
+
+    _, err2 := boardtoml.Parse("[s]\nx = 1\nx = 2\n")
+    testing.AssertEqualString("line 3: duplicate key: s.x", err2, "duplicate key uses dotted path")
+}
+
+// TestKeysEmpty verifies an empty document parses cleanly with no entries.
+pub fn TestKeysEmpty() {
+    d, err := boardtoml.Parse("# nothing here\n\n")
+    testing.AssertEqualString("", err, "empty document parses")
+    testing.AssertEqualInt(0, len(boardtoml.Keys(d)), "no keys in empty document")
+}
+
+// TestInternalScalarHelpers exercises private scalar/array helper boundary
+// branches that cannot all be reached through the public Parse API.
+pub fn TestInternalScalarHelpers() {
+    testing.AssertFalse(boardtoml.validInt(""), "empty integer text invalid")
+    testing.AssertFalse(boardtoml.validInt("-"), "bare sign invalid")
+    testing.AssertFalse(boardtoml.validInt("0x"), "bare hex prefix invalid")
+    testing.AssertFalse(boardtoml.validInt("0xg"), "invalid hex digit invalid")
+    testing.AssertTrue(boardtoml.validInt("0x10"), "valid hex accepted")
+    testing.AssertEqualInt(0, boardtoml.ParseIntText(""), "malformed integer text parses as zero")
+    testing.AssertEqualString("0", boardtoml.itoa(0), "itoa zero")
+    testing.AssertEqualString("-12", boardtoml.itoa(-12), "itoa negative")
+    testing.AssertEqualInt(0, len(boardtoml.splitArray("x")), "short non-array split is empty")
+}
+
+// TestArrayValidationBranches covers comma-time validation and malformed
+// closing-bracket forms that ordinary valid arrays do not reach.
+pub fn TestArrayValidationBranches() {
+    _, err := boardtoml.Parse("x = [foo, 1]\n")
+    testing.AssertEqualString("line 1: invalid array element: foo", err, "invalid element before comma")
+
+    _, err2 := boardtoml.Parse("x = [foo \"bar\"]\n")
+    testing.AssertEqualString("line 1: unexpected text before string element in array", err2, "text before quoted element")
+
+    _, err3 := boardtoml.Parse("x = [1] trailing\n")
+    testing.AssertEqualString("line 1: unterminated array value", err3, "trailing array text rejected")
+}

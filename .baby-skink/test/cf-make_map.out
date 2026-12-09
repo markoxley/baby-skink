@@ -1,0 +1,1 @@
+tests/compilefail/make_map.skink:22:5: error: make is not yet implemented in the C emitter

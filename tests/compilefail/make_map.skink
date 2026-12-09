@@ -1,0 +1,23 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/make_map.skink
+// Purpose: Compile-fail fixture: make(map[string]int) is canonical Skink for allocating a map, but baby-skink has no map representation, hash/equality runtime, or ownership-aware allocator lowering and must reject make instead of returning null or a placeholder pointer.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The allocation is a standalone expression so no map-typed variable or len
+// call adds diagnostics unrelated to the make expression itself.
+module main
+
+// main evaluates a canonical map allocation as a statement; the compile
+// failure occurs directly at the make expression.
+fn main() {
+    make(map[string]int)
+}

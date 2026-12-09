@@ -1,0 +1,27 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/tensor_matmul.skink
+// Purpose: Compile-fail fixture: the canonical @ operator is valid for tensor operands, but baby-skink has neither tensor representation nor matrix-multiplication lowering in C99 and must report "tensor matrix multiplication is not yet implemented in the C emitter".
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Canonical Skink accepts this program with -check. The tensor declarations
+// necessarily also produce emitter type diagnostics because tensor types are
+// outside the current C99 type subset.
+module main
+
+var a tensor<float>
+var b tensor<float>
+
+// main applies @ to two canonically typed tensor operands. The compile
+// failure occurs at the matrix-multiplication expression.
+fn main() {
+    a @ b
+}

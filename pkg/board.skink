@@ -1,0 +1,365 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/board.skink
+// Purpose: Data-driven board profile loading: discovery, TOML parsing, extends-inheritance merging, validation, and capability access. All fallible APIs return an error string: "" means success.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// board — data-driven board profile loading for baby-skink.
+//
+// Board profiles live as TOML files under the boards directory (located
+// via $BABY_SKINK_HOME/boards, falling back to ./boards) and follow the
+// megaplan schema:
+//
+//   [identity]      name, mcu, arch, family, vendor, extends
+//   [resources]     flash_bytes, ram_bytes, eeprom_bytes, cpu_hz
+//   [capabilities]  threads, float_fmt, progmem, no_std, ... (open-ended)
+//   [memory]        pool_bytes, heap_bytes, stack_bytes
+//   [peripherals]   pin counts, uart/spi/i2c/pwm metadata (open-ended)
+//   [toolchain]     cc, cflags, ldflags, mcu flag helpers
+//   [artifact]      format, entry, runtime_sources
+//   [flash]         tool, command template, port
+//
+// Profiles are truly parsed (pkg/boardtoml), never hardcoded. Boards may
+// inherit a base profile via `extends` in [identity]; the merge is
+// base-then-child, child keys winning on conflict.
+//
+// All fallible APIs return an error string: "" means success.
+module board
+
+import "std/os"
+import "std/fs"
+import "std/str"
+import "pkg/boardtoml"
+
+// Board is a fully resolved (inheritance-merged, validated) board profile.
+pub struct Board {
+    // identity
+    Name:    string // board name from [identity] (e.g. "uno")
+    MCU:     string // microcontroller part (e.g. "atmega328p"), "" for host
+    Arch:    string // CPU architecture family (e.g. "avr", "host")
+    Family:  string // vendor/family grouping (e.g. "arduino", "avr")
+    Vendor:  string // board vendor (e.g. "Arduino")
+    Extends: string // base profile this board inherited from, "" if none
+
+    // resources
+    FlashBytes:  int // program flash size in bytes
+    RAMBytes:    int // SRAM size in bytes
+    EEPROMBytes: int // EEPROM size in bytes (0 when absent)
+    CPUHz:       int // CPU clock frequency in Hz (e.g. 16000000)
+
+    // capabilities (common gates; see also Capability for open-ended keys)
+    Threads:  bool // spawn/chan/select/async permitted
+    FloatFmt: bool // %f printf formatting available
+    Progmem:  bool // string literals live in flash (AVR-style PROGMEM)
+    NoStd:    bool // bare-metal/no-std target
+
+    // memory layout
+    PoolBytes:  int // RC/pool arena size for constrained targets
+    HeapBytes:  int // heap budget (0 = unbounded/platform default)
+    StackBytes: int // stack budget (0 = platform default)
+
+    // toolchain
+    CC:      string   // C compiler driver (e.g. "cc", "avr-gcc")
+    CFlags:  []string // compile flags (each a single token)
+    LDFlags: []string // link flags (each a single token)
+
+    // artifact
+    ArtifactFormat: string   // output artifact format: "elf" | "hex" | "bin"
+    Entry:          string   // C entry symbol emitted ("main" or "app_main")
+    RuntimeSources: []string // runtime C sources compiled into the program
+
+    // flash/upload
+    FlashTool:    string // flashing tool (e.g. "avrdude"), "" when not flashable
+    FlashCommand: string // command template; $PORT/$OUT expanded by the driver
+    FlashPort:    string // default port, "" for auto
+
+    // provenance and raw access
+    Path: string          // boards-relative TOML path this profile came from
+    File: string          // absolute/relative file path used to load it
+    Doc:  boardtoml.Doc   // merged raw document for open-ended metadata
+}
+
+// boardsRoot locates the boards directory: $BABY_SKINK_HOME/boards when the
+// environment variable is set, otherwise ./boards relative to the cwd.
+fn boardsRoot() -> string {
+    home := os.Getenv("BABY_SKINK_HOME")
+    if str.Len(home) > 0 {
+        return home + "/boards"
+    }
+    return "boards"
+}
+
+// collectTOML recursively gathers *.toml paths under dir.
+fn collectTOML(dir: string) -> []string {
+    var out []string
+    entries, err := fs.ReadDir(dir)
+    if str.Len(err.String()) > 0 {
+        return out
+    }
+    for i := 0; i < len(entries); i = i + 1 {
+        e := entries[i]
+        p := dir + "/" + e.Name
+        if e.IsDir {
+            sub := collectTOML(p)
+            for j := 0; j < len(sub); j = j + 1 {
+                out = append(out, sub[j])
+            }
+        } else if str.EndsWith(e.Name, ".toml") {
+            out = append(out, p)
+        }
+    }
+    return out
+}
+
+// relName strips the boards-root prefix and .toml suffix, yielding the
+// canonical board id (e.g. "arduino/uno").
+fn relName(root: string, path: string) -> string {
+    p := path
+    prefix := root + "/"
+    if str.StartsWith(p, prefix) {
+        p = str.Substr(p, str.Len(prefix), str.Len(p) - str.Len(prefix))
+    }
+    if str.EndsWith(p, ".toml") {
+        p = str.Substr(p, 0, str.Len(p) - 5)
+    }
+    return p
+}
+
+// Boards lists every discoverable board id (path relative to the boards
+// root, without the .toml extension), e.g. "host", "arduino/uno".
+// Discovery is data-driven: any TOML file dropped under boards/ appears.
+pub fn Boards() -> []string {
+    var out []string
+    root := boardsRoot()
+    var files []string
+    files = collectTOML(root)
+    for i := 0; i < len(files); i = i + 1 {
+        out = append(out, relName(root, files[i]))
+    }
+    // Insertion-sort for deterministic output regardless of readdir order.
+    for i := 1; i < len(out); i = i + 1 {
+        key := out[i]
+        j := i - 1
+        for j >= 0 && str.Compare(out[j], key) > 0 {
+            out[j + 1] = out[j]
+            j = j - 1
+        }
+        out[j + 1] = key
+    }
+    return out
+}
+
+// findFile resolves a board name to a TOML path. Names may be relative
+// paths ("arduino/uno") or bare names ("uno") — bare names match any
+// discovered file whose basename is <name>.toml.
+fn findFile(name: string) -> (string, string) {
+    root := boardsRoot()
+    direct := root + "/" + name + ".toml"
+    if fs.IsFile(direct) {
+        return direct, ""
+    }
+    var files []string
+    files = collectTOML(root)
+    for i := 0; i < len(files); i = i + 1 {
+        base := files[i]
+        // Basename match: final path segment equals <name>.toml.
+        slash := str.LastIndexOf(base, "/")
+        leaf := base
+        if slash >= 0 {
+            leaf = str.Substr(base, slash + 1, str.Len(base) - slash - 1)
+        }
+        if str.Equal(leaf, name + ".toml") {
+            return base, ""
+        }
+    }
+    return "", "unknown board: " + name + " (no " + name + ".toml under " + root + ")"
+}
+
+// parseFile reads and parses one TOML file, wrapping errors with the path.
+fn parseFile(path: string) -> (boardtoml.Doc, string) {
+    var empty boardtoml.Doc
+    content, err := fs.ReadAll(path)
+    if str.Len(err.String()) > 0 {
+        return empty, "cannot read board file " + path + ": " + err.String()
+    }
+    d, perr := boardtoml.Parse(content)
+    if str.Len(perr) > 0 {
+        return empty, "malformed TOML in " + path + ": " + perr
+    }
+    return d, ""
+}
+
+// loadDoc loads a board document with inheritance fully resolved:
+// the `extends` chain is walked base-first, each child merged over its
+// base. Cycles and excessive depth are reported as errors.
+fn loadDoc(path: string, depth: int) -> (boardtoml.Doc, string) {
+    var empty boardtoml.Doc
+    if depth > 8 {
+        return empty, "board inheritance chain too deep (possible extends cycle) at " + path
+    }
+    d, err := parseFile(path)
+    if str.Len(err) > 0 {
+        return empty, err
+    }
+    ext := boardtoml.Get(d, "identity.extends", "")
+    if str.Len(ext) == 0 {
+        return d, ""
+    }
+    basePath, berr := findFile(ext)
+    if str.Len(berr) > 0 {
+        return empty, "board file " + path + ": extends unknown board: " + ext
+    }
+    if str.Equal(basePath, path) {
+        return empty, "board file " + path + ": board cannot extend itself"
+    }
+    base, lerr := loadDoc(basePath, depth + 1)
+    if str.Len(lerr) > 0 {
+        return empty, lerr
+    }
+    merged := boardtoml.Merge(base, d)
+    return merged, ""
+}
+
+// validate enforces the required-key contract on a merged document.
+// Returns "" when valid, otherwise a human-readable problem list.
+fn validate(d: boardtoml.Doc, file: string) -> string {
+    if !boardtoml.Has(d, "identity.name") {
+        return "board file " + file + ": missing required key: identity.name"
+    }
+    if str.Len(boardtoml.Get(d, "identity.name", "")) == 0 {
+        return "board file " + file + ": identity.name must not be empty"
+    }
+    if !boardtoml.Has(d, "toolchain.cc") {
+        return "board file " + file + ": missing required key: toolchain.cc"
+    }
+    if str.Len(boardtoml.Get(d, "toolchain.cc", "")) == 0 {
+        return "board file " + file + ": toolchain.cc must not be empty"
+    }
+    if !boardtoml.Has(d, "artifact.format") {
+        return "board file " + file + ": missing required key: artifact.format"
+    }
+    format := boardtoml.Get(d, "artifact.format", "")
+    if !str.Equal(format, "elf") && !str.Equal(format, "hex") && !str.Equal(format, "bin") {
+        return "board file " + file + ": artifact.format must be one of elf, hex, or bin"
+    }
+    entry := boardtoml.Get(d, "artifact.entry", "main")
+    if !str.Equal(entry, "main") && !str.Equal(entry, "app_main") {
+        return "board file " + file + ": artifact.entry must be main or app_main"
+    }
+    if len(boardtoml.GetArray(d, "artifact.runtime_sources")) == 0 {
+        return "board file " + file + ": artifact.runtime_sources must not be empty"
+    }
+    if str.Len(boardtoml.Get(d, "identity.arch", "")) == 0 {
+        return "board file " + file + ": identity.arch must not be empty"
+    }
+    // Resource sizes, when present, must be positive integers.
+    if boardtoml.Has(d, "resources.flash_bytes") && boardtoml.GetInt(d, "resources.flash_bytes", 0) <= 0 {
+        return "board file " + file + ": resources.flash_bytes must be a positive integer"
+    }
+    if boardtoml.Has(d, "resources.ram_bytes") && boardtoml.GetInt(d, "resources.ram_bytes", 0) <= 0 {
+        return "board file " + file + ": resources.ram_bytes must be a positive integer"
+    }
+    return ""
+}
+
+// Load resolves, parses, merges (extends), validates, and materializes the
+// board profile for name. On failure the error string describes the
+// problem: unknown board, missing file, malformed TOML, missing keys.
+pub fn Load(name: string) -> (Board, string) {
+    var b Board
+    path, ferr := findFile(name)
+    if str.Len(ferr) > 0 {
+        return b, ferr
+    }
+    d, lerr := loadDoc(path, 0)
+    if str.Len(lerr) > 0 {
+        return b, lerr
+    }
+    verr := validate(d, path)
+    if str.Len(verr) > 0 {
+        return b, verr
+    }
+    root := boardsRoot()
+    b.Name = boardtoml.Get(d, "identity.name", name)
+    b.MCU = boardtoml.Get(d, "identity.mcu", "")
+    b.Arch = boardtoml.Get(d, "identity.arch", "")
+    b.Family = boardtoml.Get(d, "identity.family", "")
+    b.Vendor = boardtoml.Get(d, "identity.vendor", "")
+    b.Extends = boardtoml.Get(d, "identity.extends", "")
+
+    b.FlashBytes = boardtoml.GetInt(d, "resources.flash_bytes", 0)
+    b.RAMBytes = boardtoml.GetInt(d, "resources.ram_bytes", 0)
+    b.EEPROMBytes = boardtoml.GetInt(d, "resources.eeprom_bytes", 0)
+    b.CPUHz = boardtoml.GetInt(d, "resources.cpu_hz", 0)
+
+    b.Threads = boardtoml.GetBool(d, "capabilities.threads", false)
+    b.FloatFmt = boardtoml.GetBool(d, "capabilities.float_fmt", false)
+    b.Progmem = boardtoml.GetBool(d, "capabilities.progmem", false)
+    b.NoStd = boardtoml.GetBool(d, "capabilities.no_std", false)
+
+    b.PoolBytes = boardtoml.GetInt(d, "memory.pool_bytes", 0)
+    b.HeapBytes = boardtoml.GetInt(d, "memory.heap_bytes", 0)
+    b.StackBytes = boardtoml.GetInt(d, "memory.stack_bytes", 0)
+
+    b.CC = boardtoml.Get(d, "toolchain.cc", "")
+    b.CFlags = boardtoml.GetArray(d, "toolchain.cflags")
+    b.LDFlags = boardtoml.GetArray(d, "toolchain.ldflags")
+
+    b.ArtifactFormat = boardtoml.Get(d, "artifact.format", "elf")
+    b.Entry = boardtoml.Get(d, "artifact.entry", "main")
+    b.RuntimeSources = boardtoml.GetArray(d, "artifact.runtime_sources")
+
+    b.FlashTool = boardtoml.Get(d, "flash.tool", "")
+    b.FlashCommand = boardtoml.Get(d, "flash.command", "")
+    b.FlashPort = boardtoml.Get(d, "flash.port", "")
+
+    b.Path = relName(root, path)
+    b.File = path
+    b.Doc = d
+    return b, ""
+}
+
+// Capability reports an open-ended boolean capability from the merged
+// document (e.g. Capability(b, "threads"), Capability(b, "wifi")). This
+// is the extension point for capability keys without struct fields.
+pub fn Capability(b: Board, key: string) -> bool {
+    return boardtoml.GetBool(b.Doc, "capabilities." + key, false)
+}
+
+// Value returns the raw text of any merged key (e.g. "peripherals.uart_count").
+pub fn Value(b: Board, key: string, def: string) -> string {
+    return boardtoml.Get(b.Doc, key, def)
+}
+
+// IntValue returns the integer of any merged key, or def when absent.
+pub fn IntValue(b: Board, key: string, def: int) -> int {
+    return boardtoml.GetInt(b.Doc, key, def)
+}
+
+// ArrayValue returns any array-valued merged key as a string slice.
+pub fn ArrayValue(b: Board, key: string) -> []string {
+    return boardtoml.GetArray(b.Doc, key)
+}
+
+// CFlagsString joins the compile flags into a single shell-style string.
+pub fn CFlagsString(b: Board) -> string {
+    return str.Join(b.CFlags, " ")
+}
+
+// LDFlagsString joins the link flags into a single shell-style string.
+pub fn LDFlagsString(b: Board) -> string {
+    return str.Join(b.LDFlags, " ")
+}
+
+// Flashable reports whether the board defines a flash/upload tool.
+pub fn Flashable(b: Board) -> bool {
+    return str.Len(b.FlashTool) > 0
+}

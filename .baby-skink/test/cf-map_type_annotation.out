@@ -1,0 +1,2 @@
+tests/compilefail/map_type_annotation.skink 22:5: warning: unused variable "m"
+tests/compilefail/map_type_annotation.skink:22:5: error: maps are not yet implemented in the C emitter

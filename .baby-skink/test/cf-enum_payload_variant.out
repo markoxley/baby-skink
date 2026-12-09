@@ -1,0 +1,1 @@
+tests/compilefail/enum_payload_variant.skink:21:1: error: enum variant 'Point' has a payload; tagged unions are not yet implemented in the C emitter

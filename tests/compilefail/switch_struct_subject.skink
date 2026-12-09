@@ -1,0 +1,35 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/switch_struct_subject.skink
+// Purpose: Compile-fail fixture: the canonical checker accepts a switch whose subject and case values are the same struct type, but baby-skink supports only scalar and string switch subjects and must reject the struct subject instead of emitting invalid or incomplete struct equality.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// The struct is otherwise inside baby-skink's supported type subset, so the
+// intended failure is specifically the switch subject classification.
+module main
+
+// Pair is a small supported struct used as a canonical but unsupported
+// switch subject type.
+struct Pair {
+    x: int
+}
+
+// main switches on a Pair value and uses another Pair as the case value;
+// compilation fails at the switch statement's struct-typed subject.
+fn main() {
+    p := Pair{x: 1}
+    switch p {
+    case Pair{x: 1}:
+        println("one")
+    default:
+        println("other")
+    }
+}

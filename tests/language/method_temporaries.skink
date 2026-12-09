@@ -1,0 +1,134 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/method_temporaries.skink
+// Purpose: Regression test for methods invoked on temporary receivers, duplicate method names on distinct structs, struct-returning methods, and nested pointer receivers.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for methods invoked on temporary receivers, duplicate
+// method names on distinct structs, struct-returning methods, and nested
+// pointer receivers.
+module main
+
+import "std/io"
+import "std/str"
+
+extern fn skink_rc_live() -> int
+
+// Counter has owned state, a value receiver, a pointer receiver, and a
+// struct-returning method so receiver copying and mutation are observable.
+struct Counter {
+    value: int
+    label: string
+
+    fn Value(self: Counter) -> int {
+        return self.value
+    }
+
+    fn Describe(self: Counter) -> string {
+        return self.label + "-counter"
+    }
+
+    fn Add(self: *Counter, n: int) {
+        self.value += n
+    }
+
+    fn Plus(self: Counter, n: int) -> Counter {
+        out := self
+        out.Add(n)
+        return out
+    }
+}
+
+// Meter deliberately uses the same method names as Counter. The regression
+// verifies that qualified method emission does not confuse distinct owners.
+struct Meter {
+    value: int
+    label: string
+
+    fn Value(self: Meter) -> int {
+        return self.value * 2
+    }
+
+    fn Describe(self: Meter) -> string {
+        return self.label + "-meter"
+    }
+}
+
+// Inner provides the pointer receiver used through a nested struct field.
+struct Inner {
+    value: int
+
+    fn Add(self: *Inner, n: int) {
+        self.value += n
+    }
+}
+
+// Outer nests Inner by value; outer.inner.Add requires implicit address-of
+// through a field-access receiver chain.
+struct Outer {
+    inner: Inner
+}
+
+// exercise covers temporaries as value and pointer receivers, chaining a
+// struct-returning method into another method call, duplicate method names,
+// and nested pointer receivers.
+fn exercise() -> int {
+    tempValue := Counter{value: 3, label: str.Concat("temp", "c")}.Value()
+    if tempValue != 3 {
+        io.PrintLine("bad-temp-value")
+        return 1
+    }
+    Counter{value: 1, label: str.Concat("drop", "c")}.Add(2)
+
+    grown := Counter{value: 4, label: str.Concat("grow", "n")}.Plus(6)
+    if grown.Value() != 10 || grown.Describe() != "grown-counter" {
+        io.PrintLine("bad-struct-return")
+        return 1
+    }
+    chainValue := Counter{value: 2, label: str.Concat("chain", "c")}.Plus(5).Value()
+    if chainValue != 7 {
+        io.PrintLine("bad-chain")
+        return 1
+    }
+
+    meter := Meter{value: 3, label: str.Concat("met", "er")}
+    counter := Counter{value: 3, label: str.Concat("cou", "nter")}
+    if meter.Value() != 6 || counter.Value() != 3 {
+        io.PrintLine("bad-duplicate-value")
+        return 1
+    }
+    if meter.Describe() != "meter-meter" || counter.Describe() != "counter-counter" {
+        io.PrintLine("bad-duplicate-describe")
+        return 1
+    }
+
+    outer := Outer{inner: Inner{value: 2}}
+    outer.inner.Add(5)
+    if outer.inner.value != 7 {
+        io.PrintLine("bad-nested-pointer")
+        return 1
+    }
+    return 0
+}
+
+// main runs receiver-shape coverage and checks that all owned receiver copies,
+// temporary structs, and returned structs are released exactly once.
+fn main() -> int {
+    if exercise() != 0 {
+        return 1
+    }
+    if skink_rc_live() != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("method-temporaries-ok")
+    return 0
+}

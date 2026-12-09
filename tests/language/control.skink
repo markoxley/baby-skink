@@ -1,0 +1,36 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/control.skink
+// Purpose: Regression test for loop control flow: for loops with continue, and condition-controlled loops.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/io"
+
+// main verifies continue skips loop iterations and condition-controlled
+// loops terminate correctly.
+fn main() -> int {
+    total := 0
+    for i := 0; i < 5; i = i + 1 {
+        if i == 3 {
+            continue
+        }
+        total = total + i
+    }
+    n := 0
+    for n < 2 {
+        n = n + 1
+    }
+    println("total=" + io.Itoa(total))
+    println("n=" + io.Itoa(n))
+    return 0
+}

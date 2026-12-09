@@ -1,0 +1,100 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/return_edge_cases.skink
+// Purpose: Regression test for bare returns in void functions, returning nil
+//          as errors.Error, reversed nil/error comparison order in both
+//          equality directions, typed nil error variables, empty struct
+//          construction, blank scalar assignment, standalone tuple values,
+//          and blank tuple-assignment targets. The empty-struct case also
+//          guards the C99 dummy-member lowering: ISO C has no zero-member
+//          struct type, so baby-skink must not emit a nonstandard empty
+//          struct or a warning-producing initializer.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/errors"
+import "std/io"
+
+// EmptyBox intentionally has no fields. It exercises the C99 compatibility
+// shim for empty structs without depending on user-visible field layout.
+struct EmptyBox {
+}
+
+// consumeEmpty gives an empty struct value a real use while also exercising
+// by-value empty-struct parameter passing.
+fn consumeEmpty(box: EmptyBox) {
+}
+
+// early returns through the void-function bare-return path.
+fn early(ok: bool) {
+    if ok {
+        return
+    }
+}
+
+// maybeError returns nil in the success path, requiring conversion to the
+// runtime's empty-message errors.Error representation.
+fn maybeError(ok: bool) -> errors.Error {
+    if ok {
+        return nil
+    }
+    return errors.New("bad")
+}
+
+// pairValues returns a multi-value tuple used to exercise blank-target
+// destructuring of a single tuple-valued call.
+fn pairValues() -> (int, string) {
+    return 7, "s"
+}
+
+// main verifies that reversed nil comparison order is equivalent in both
+// equality directions, typed nil error variables zero-initialize, empty
+// struct construction is warning-free C99, blank assignment evaluates without
+// requiring a writable target, tuple destructuring works, and blank tuple
+// assignment targets discard values in both assignment forms.
+fn main() -> int {
+    early(true)
+    err := maybeError(true)
+    if nil != err {
+        return 1
+    }
+    if !(nil == err) {
+        return 1
+    }
+    var nerr errors.Error = nil
+    if nerr != nil {
+        return 1
+    }
+    box := EmptyBox{}
+    consumeEmpty(box)
+    _ = maybeError(false)
+    pair := (1, "x")
+    a, b := pair
+    if a != 1 || b != "x" {
+        return 1
+    }
+    x := 0
+    x, _ = 5, 6
+    if x != 5 {
+        return 1
+    }
+    x, _ = pairValues()
+    if x != 7 {
+        return 1
+    }
+    x, _ = pair
+    if x != 1 {
+        return 1
+    }
+    io.PrintLine("edge-ok")
+    return 0
+}

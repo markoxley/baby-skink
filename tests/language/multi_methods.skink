@@ -1,0 +1,63 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/multi_methods.skink
+// Purpose: Regression test for multi-return value and pointer receiver methods, including ARC correctness of string results.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+import "std/io"
+import "std/errors"
+
+extern fn skink_rc_live() -> int
+
+// Box exercises multi-return methods on both value and pointer receivers.
+struct Box {
+    label: string
+    n: int
+
+    fn Get(self: Box) -> (string, errors.Error) {
+        return self.label + "!", errors.None()
+    }
+
+    fn Add(self: *Box, n: int) -> (int, errors.Error) {
+        self.n = self.n + n
+        return self.n, errors.None()
+    }
+}
+
+// exercise calls both method shapes and validates values plus error results.
+fn exercise() -> int {
+    b := Box{label: "box", n: 4}
+    text, err := b.Get()
+    if err != nil || text != "box!" {
+        return 1
+    }
+    n, err2 := b.Add(3)
+    if err2 != nil || n != 7 || b.n != 7 {
+        return 1
+    }
+    return 0
+}
+
+// main runs the exercise and fails if any method result leaks.
+fn main() -> int {
+    if exercise() != 0 {
+        io.PrintLine("method-multi-bad")
+        return 1
+    }
+    if skink_rc_live() != 0 {
+        io.PrintLine("leak")
+        return 1
+    }
+    io.PrintLine("multi-methods-ok")
+    return 0
+}

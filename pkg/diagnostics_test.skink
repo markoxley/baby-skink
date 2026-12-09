@@ -1,0 +1,84 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler emitting portable C99
+//          and linking through each board's direct vendor toolchain.
+//
+// File:    pkg/diagnostics_test.skink
+// Purpose: Unit tests for the diagnostics module covering exact formatting
+//          of source-positioned diagnostics (At), position-less diagnostics
+//          (Plain), and the standard board-capability diagnostic
+//          (RequireCap), including line/column omission edge cases.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module diagnostics_test
+
+import "std/testing"
+import "pkg/diagnostics"
+
+// TestAtFullPosition verifies that At renders file, line, column, code, and
+// message in the canonical "file:line:col: error[code]: message" form.
+pub fn TestAtFullPosition() {
+    got := diagnostics.At("main.skink", 3, 7, "B101", "unexpected token")
+    testing.AssertEqualString("main.skink:3:7: error[B101]: unexpected token", got, "At with file, line, and column")
+}
+
+// TestAtNoColumn verifies that a zero or negative column is omitted while
+// the line number is still rendered after the file name.
+pub fn TestAtNoColumn() {
+    got := diagnostics.At("board.skink", 12, 0, "B103", "unknown board")
+    testing.AssertEqualString("board.skink:12: error[B103]: unknown board", got, "At omits zero column")
+
+    gotNeg := diagnostics.At("board.skink", 12, -4, "B103", "unknown board")
+    testing.AssertEqualString("board.skink:12: error[B103]: unknown board", gotNeg, "At omits negative column")
+}
+
+// TestAtNoLine verifies that a zero or negative line suppresses both the
+// line and the column, leaving just the file name as the position.
+pub fn TestAtNoLine() {
+    got := diagnostics.At("baby_skink.skink", 0, 0, "B100", "fatal error")
+    testing.AssertEqualString("baby_skink.skink: error[B100]: fatal error", got, "At omits line and column when line is zero")
+
+    // Even a positive column must not appear when the line is absent,
+    // because the column is nested inside the line conditional.
+    gotCol := diagnostics.At("baby_skink.skink", 0, 9, "B100", "fatal error")
+    testing.AssertEqualString("baby_skink.skink: error[B100]: fatal error", gotCol, "At suppresses column when line is zero")
+
+    gotNeg := diagnostics.At("baby_skink.skink", -2, 0, "B100", "fatal error")
+    testing.AssertEqualString("baby_skink.skink: error[B100]: fatal error", gotNeg, "At omits negative line")
+}
+
+// TestAtEmptyParts verifies degenerate inputs still produce the stable
+// bracketed shape without crashing or dropping separators.
+pub fn TestAtEmptyParts() {
+    got := diagnostics.At("", 1, 1, "", "")
+    testing.AssertEqualString(":1:1: error[]: ", got, "At with empty file, code, and message")
+}
+
+// TestPlain verifies that Plain formats a diagnostic without any source
+// position prefix.
+pub fn TestPlain() {
+    got := diagnostics.Plain("B999", "something broke")
+    testing.AssertEqualString("error[B999]: something broke", got, "Plain has no position prefix")
+
+    empty := diagnostics.Plain("", "")
+    testing.AssertEqualString("error[]: ", empty, "Plain with empty code and message")
+}
+
+// TestRequireCap verifies the exact wording of the standard
+// board-capability diagnostic, including backticks and the B102 code.
+pub fn TestRequireCap() {
+    got := diagnostics.RequireCap("blink.skink", 10, 5, "pin 13 output", "gpio", "uno")
+    testing.AssertEqualString("blink.skink:10:5: error[B102]: pin 13 output requires capability `gpio` (not provided by board `uno`)", got, "RequireCap full format")
+}
+
+// TestRequireCapNoPosition verifies RequireCap inherits At's position
+// elision rules when line/column are zero.
+pub fn TestRequireCapNoPosition() {
+    got := diagnostics.RequireCap("blink.skink", 0, 0, "uart write", "uart", "attiny85")
+    testing.AssertEqualString("blink.skink: error[B102]: uart write requires capability `uart` (not provided by board `attiny85`)", got, "RequireCap without position")
+}

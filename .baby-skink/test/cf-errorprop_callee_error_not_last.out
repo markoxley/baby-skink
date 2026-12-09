@@ -1,0 +1,1 @@
+tests/compilefail/errorprop_callee_error_not_last.skink 30:5: ? requires the callee to return an error as the last value, got int

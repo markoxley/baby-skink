@@ -1,0 +1,25 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/uno_bad_pin.skink
+// Purpose: Compile-fail fixture: D20 does not exist in the Uno/Nano logical GPIO map, so the pin reference must be rejected.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Compile-fail fixture: D20 does not exist in the Uno/Nano logical GPIO map.
+module main
+
+import "mcu/gpio"
+
+// main references pin D20, absent from the Uno/Nano map, so compilation
+// must fail.
+fn main() -> int {
+    gpio.Mode(20, gpio.PIN_OUTPUT)
+    return 0
+}

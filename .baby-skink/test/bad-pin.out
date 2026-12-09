@@ -1,0 +1,1 @@
+tests/compilefail/uno_bad_pin.skink:23:15: error: GPIO pin 20 is outside board 'uno' range 0..19

@@ -1,0 +1,30 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/ruleset_declaration.skink
+// Purpose: Compile-fail fixture: rulesets depend on the hosted rules engine, closures, and dynamic dispatch, none of which have MCU representations, so the declaration must be rejected explicitly.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module main
+
+var temp: float = 20.0
+
+// HvacRules is a canonical ruleset. Even a trivially small ruleset requires
+// runtime machinery the tracer backend does not have.
+ruleset HvacRules {
+    rule high when temp > 30.0 {
+        action: { temp = 25.0 }
+        priority: 1
+    }
+}
+
+fn main() -> int {
+    return 0
+}

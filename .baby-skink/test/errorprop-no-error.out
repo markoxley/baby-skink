@@ -1,0 +1,3 @@
+tests/compilefail/errorprop_no_error_return.skink 27:15: ? requires the enclosing function to return an error as its last value
+tests/compilefail/errorprop_no_error_return.skink 27:5: cannot infer type for variable "v"
+tests/compilefail/errorprop_no_error_return.skink 28:12: undefined variable: v

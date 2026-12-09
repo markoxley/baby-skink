@@ -1,0 +1,77 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/arc_globals.skink
+// Purpose: Regression test for runtime initialization, reassignment, and ARC release of global owned strings and errors.Error values.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Regression test for runtime initialization, reassignment, and ARC release
+// of global owned strings and errors.Error values.
+module main
+
+import "std/io"
+import "std/str"
+import "std/errors"
+
+extern fn skink_rc_live() -> int
+
+// globalText is initialized at runtime rather than as a borrowed literal.
+var globalText = str.Concat("global", "-text")
+
+// globalError is initialized at runtime with an owned concatenated message.
+var globalError = errors.New(str.Concat("initial", "-error"))
+
+// replaceGlobals overwrites both owned globals repeatedly. Every replaced
+// value must be released, while the value still stored in the global remains
+// retained until program teardown.
+fn replaceGlobals() {
+    globalText = str.Concat("first", "-replacement")
+    globalText = str.Concat("second", "-replacement")
+    globalError = errors.None()
+    if globalError != nil {
+        io.PrintLine("bad-none-global")
+    }
+    globalError = errors.New(str.Concat("second", "-error"))
+}
+
+// main validates runtime initialization, global replacement, field/method
+// access to the error message, and the expected live count for the two owned
+// values intentionally still stored in globals at process exit.
+fn main() -> int {
+    if globalText != "global-text" {
+        io.PrintLine("bad-initial-global")
+        return 1
+    }
+    if globalError == nil || globalError.Error() != "initial-error" {
+        io.PrintLine("bad-initial-error")
+        return 1
+    }
+    replaceGlobals()
+    if globalText != "second-replacement" {
+        io.PrintLine("bad-replaced-global")
+        return 1
+    }
+    if globalError == nil || globalError.Error() != "second-error" {
+        io.PrintLine("bad-replaced-error")
+        return 1
+    }
+    globalText = str.Concat("final", "-global")
+    globalError = errors.New(str.Concat("final", "-error"))
+    if globalText != "final-global" || globalError.message != "final-error" {
+        io.PrintLine("bad-final-global")
+        return 1
+    }
+    if skink_rc_live() != 2 {
+        io.PrintLine("bad-live-count")
+        return 1
+    }
+    io.PrintLine("arc-globals-ok")
+    return 0
+}

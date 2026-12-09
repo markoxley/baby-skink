@@ -1,0 +1,157 @@
+# baby-skink
+
+**Skink firmware for microcontrollers.** baby-skink compiles programs written
+in the [Skink programming language](../../skink) into bare-metal MCU firmware. It
+reuses the canonical Skink resolver and type checker, lowers checked programs
+to portable, warning-free C99, and links that C with modular board-specific
+runtime code through the target's direct vendor toolchain — `avr-gcc` for
+Arduino AVR boards, with no Arduino IDE or Arduino CLI in the loop.
+
+```skink
+module main
+
+import "mcu/gpio"
+import "mcu/timer"
+
+fn main() -> int {
+    gpio.Mode(13, gpio.PIN_OUTPUT)
+    for {
+        gpio.Toggle(13)
+        timer.DelayMs(500)
+    }
+    return 0
+}
+```
+
+## Why baby-skink
+
+- **The real language, honestly gated.** Programs are parsed and type-checked
+  by the canonical Skink frontend — real Skink diagnostics, real semantics.
+  When a construct cannot work on the selected board, compilation fails with
+  a precise, source-positioned error. Nothing is ever silently compiled to a
+  placeholder or a wrong approximation.
+- **Boards are data, not code.** Every board is a user-editable TOML profile
+  with inheritance, capabilities, resource budgets, peripheral metadata, and
+  flash commands. Dropping a file into `boards/` adds a board; no compiler
+  changes required.
+- **Capabilities are compile-time contracts.** Threading syntax on an
+  Arduino Uno fails with a structured `error[B102]` capability diagnostic —
+  and the same program can compile on a future board that advertises
+  `threads = true`. Capability approval is a gate, never a pretense of
+  implementation.
+- **Real memory safety.** Skink's ownership/ARC semantics are implemented
+  over a reference-counted string representation — no manual frees, no leaks
+  (proven by a live-allocation oracle in the test suite), and string literals
+  live in flash rather than the Uno's 2 KiB of RAM.
+- **Resource limits are enforced.** After linking, `avr-size` output is
+  checked against the board's flash and RAM budgets, so you can never flash
+  an image that cannot fit.
+
+## Quick start
+
+```bash
+make                                                # build the compiler
+
+# develop and test logic on the host target
+./baby-skink --board host -o hello examples/common/hello.skink
+./hello
+
+# cross-compile for Arduino Uno (requires avr-gcc toolchain)
+./baby-skink --board uno -o blink examples/uno/blink.skink
+
+# flash a connected board
+./baby-skink --board uno --flash --port /dev/ttyACM0 -o blink examples/uno/blink.skink
+```
+
+AVR builds produce the ELF at the output path, the generated C beside it
+(`<out>.c`), and the flashable Intel HEX at `<out>.hex`.
+
+For the AVR toolchain install commands, the full command-line reference, the
+MCU library API, and GPIO/UART/timing/memory/flashing guidance, read the
+**[user guide](docs/user-guide.md)**.
+
+## Supported boards
+
+| board | MCU | notes |
+| --- | --- | --- |
+| `host` | — | development/semantic smoke target using the system C compiler |
+| `arduino/uno` | ATmega328P | primary reference target |
+| `arduino/nano` | ATmega328P | including clones (57600-baud bootloaders via cloned profile) |
+| `arduino/mega2560` | ATmega2560 | extended pin map |
+| `avr/atmega328p`, `avr/atmega2560` | — | base MCU profiles used through inheritance |
+
+Bare names like `uno` are accepted when unambiguous. See
+`docs/boards.md` for the profile schema and how to add boards.
+
+## What works today
+
+- Scalars, strings, structs (incl. empty), payload-free enums, type aliases,
+  constants, runtime-initialized globals;
+- functions with multiple return values, tuple destructuring/assignment,
+  `?` error propagation over `errors.Error`;
+- methods with value or pointer receivers;
+- cross-module programs with collision-free symbol lowering;
+- control flow: `if`/`for`/`while`/`until`/`switch` with correct Skink
+  break/continue semantics;
+- `mcu/gpio` (with compile-time literal pin validation), `mcu/uart`
+  (interrupt-driven RX), `mcu/timer` (`millis`/`micros`/delays), console
+  printing, integer formatting, string length/concatenation/substrings;
+- strict C99 output, warning-free under `-Wall -Wextra -Werror` with avr-gcc.
+
+Not yet: arrays/slices, maps/sets, generics, closures, `match`, `defer`,
+threading, and peripherals beyond GPIO/UART/timing. All of these are
+compile-time errors today — see the conservative feature matrix in
+`docs/language-support.md` before writing firmware against them.
+
+## Documentation
+
+| document | contents |
+| --- | --- |
+| **[docs/user-guide.md](docs/user-guide.md)** | comprehensive guide to writing, building, flashing, and debugging MCU firmware — start here |
+| [docs/language-support.md](docs/language-support.md) | exact matrix of supported vs. rejected language constructs |
+| [docs/boards.md](docs/boards.md) | board profile schema, inheritance, capabilities, flash commands |
+| [docs/toolchains.md](docs/toolchains.md) | AVR toolchain setup, artifacts, flashing details |
+| [docs/runtime.md](docs/runtime.md) | runtime ABI, string representation, ARC memory model |
+| [docs/coverage.md](docs/coverage.md) | coverage measurement and intentional-gap analysis |
+
+## Development
+
+```bash
+make check       # type-check the compiler itself
+make unit        # compiler-package unit tests only
+make coverage    # compiler + runtime coverage reports under .baby-skink/coverage
+make test        # full unit, runtime, integration, and AVR harness
+```
+
+Current state of the test suite:
+
+- **116 compiler unit tests**, all passing;
+- **137 end-to-end harness checks**, all passing — including real
+  cross-compiles of the Uno and Mega2560 blink/serial examples plus ELF/HEX
+  artifact inspection when avr-gcc is installed (skipped cleanly otherwise);
+- **533 runtime C ABI checks**, all passing;
+- production line coverage of **100%** in five of seven compiler packages,
+  **99.8%** in the C emitter, and **100%** lines in the C runtime core;
+  the handful of uncovered lines are documented as intentional in
+  `docs/coverage.md`.
+
+The Makefile pins the canonical Skink checkout via `SKINK_ROOT` (default
+`/home/mark/Projects/skink-lang/skink`) rather than the caller's global
+`SKINK_HOME`; override it when the checkout lives elsewhere.
+
+## The strictness contract
+
+Full Skink language coverage is the explicit goal, but it is not complete
+yet. The project rule is absolute:
+
+> Any unimplemented construct must fail with a compile-time diagnostic.
+> A partial implementation that silently changes evaluation order, ownership,
+> integer width, control flow, or hardware behavior is worse than no
+> implementation.
+
+If the compiler ever accepts a program it cannot implement correctly, that
+is a bug — please report it.
+
+## License
+
+MIT — see the [LICENSE](../../skink/LICENSE) file in the canonical Skink repository.

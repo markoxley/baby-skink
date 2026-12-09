@@ -1,0 +1,4 @@
+threads=false
+float_fmt=false
+progmem=true
+no_std=true

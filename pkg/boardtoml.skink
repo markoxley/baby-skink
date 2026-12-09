@@ -1,0 +1,529 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/boardtoml.skink
+// Purpose: A small TOML-subset parser sufficient for baby-skink board definition files, producing a flat entry list keyed by dotted path.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// boardtoml — a small TOML-subset parser sufficient for baby-skink board
+// definition files. Supported syntax:
+//
+//   # comments and blank lines (ignored)
+//   [section]            section headers, including nested [a.b.c]
+//   key = "string"       string values (double-quoted, minimal escapes)
+//   key = 123 / -5 / 0x1F   integer values (decimal or hex)
+//   key = true / false   boolean values
+//   key = ["a", "b"]     arrays of strings or integers (may span lines)
+//
+// Because Skink has limited reflection, the parsed document is a flat
+// list of entries keyed by dotted path (e.g. "toolchain.cc"); values are
+// stored as normalized text plus a kind tag, and typed accessors
+// (Get/GetInt/GetBool/GetArray) interpret the text on demand.
+//
+// Errors are returned as plain strings carrying a 1-based line number,
+// e.g. "line 7: expected '=' after key".
+module boardtoml
+
+import "std/str"
+
+// Entry is a single parsed key/value pair.
+pub struct Entry {
+    Key:   string // dotted full key, e.g. "toolchain.cc"
+    Value: string // normalized value text (strings unquoted, arrays re-joined)
+    Kind:  string // "string" | "int" | "bool" | "array"
+    Line:  int    // 1-based source line where the key appears
+}
+
+// Doc is a parsed TOML document: an ordered list of entries.
+pub struct Doc {
+    Entries: []Entry
+}
+
+// stripComment removes a trailing '#' comment, honoring double quotes.
+fn stripComment(line: string) -> string {
+    inQ := false
+    n := str.Len(line)
+    for i := 0; i < n; i = i + 1 {
+        c := line[i]
+        if c == 34 { // '"'
+            if i == 0 || line[i - 1] != 92 {
+                inQ = !inQ
+            }
+        } else if c == 35 && !inQ { // '#'
+            return str.Substr(line, 0, i)
+        }
+    }
+    return line
+}
+
+// unquote strips surrounding double quotes from a string literal.
+fn unquote(s: string) -> string {
+    t := str.Trim(s)
+    n := str.Len(t)
+    if n >= 2 && t[0] == 34 && t[n - 1] == 34 {
+        return str.Substr(t, 1, n - 2)
+    }
+    return t
+}
+
+// isDigit reports whether c is an ASCII decimal digit.
+fn isDigit(c: int) -> bool {
+    return c >= 48 && c <= 57
+}
+
+// isHexDigit reports whether c is an ASCII hex digit.
+fn isHexDigit(c: int) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+}
+
+// isKeyChar reports whether c may appear in a bare TOML key.
+fn isKeyChar(c: int) -> bool {
+    return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || isDigit(c) || c == 95 || c == 45 || c == 46
+}
+
+// validInt reports whether s is a well-formed integer literal:
+// optional '-', then decimal digits, or a 0x-prefixed hex literal.
+fn validInt(s: string) -> bool {
+    n := str.Len(s)
+    if n == 0 {
+        return false
+    }
+    i := 0
+    if s[0] == 45 { // '-'
+        i = 1
+        if n == 1 {
+            return false
+        }
+    }
+    if i + 2 <= n && s[i] == 48 && (s[i + 1] == 120 || s[i + 1] == 88) { // 0x / 0X
+        if i + 2 == n {
+            return false
+        }
+        for j := i + 2; j < n; j = j + 1 {
+            if !isHexDigit(s[j]) {
+                return false
+            }
+        }
+        return true
+    }
+    for j := i; j < n; j = j + 1 {
+        if !isDigit(s[j]) {
+            return false
+        }
+    }
+    return true
+}
+
+// parseHex converts a hex digit byte to its value.
+fn hexVal(c: int) -> int {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    return c - 55
+}
+
+// ParseIntText parses a validated decimal or 0x-hex integer literal.
+// Returns 0 for malformed input (use validInt to validate first).
+pub fn ParseIntText(s: string) -> int {
+    n := str.Len(s)
+    i := 0
+    neg := false
+    if n > 0 && s[0] == 45 {
+        neg = true
+        i = 1
+    }
+    v := 0
+    if i + 2 <= n && s[i] == 48 && (s[i + 1] == 120 || s[i + 1] == 88) {
+        for j := i + 2; j < n; j = j + 1 {
+            v = v * 16 + hexVal(s[j])
+        }
+    } else {
+        for j := i; j < n; j = j + 1 {
+            v = v * 10 + (s[j] - 48)
+        }
+    }
+    if neg {
+        return 0 - v
+    }
+    return v
+}
+
+// unescapeString processes the minimal escape set inside a double-quoted
+// TOML basic string: \" \\ \n \t. Other backslash sequences are kept as-is.
+fn unescapeString(body: string) -> string {
+    out := ""
+    n := str.Len(body)
+    i := 0
+    for i < n {
+        c := body[i]
+        if c == 92 && i + 1 < n { // '\\'
+            nc := body[i + 1]
+            if nc == 110 { // 'n'
+                out = str.Concat(out, "\n")
+            } else if nc == 116 { // 't'
+                out = str.Concat(out, "\t")
+            } else if nc == 34 { // '"'
+                out = str.Concat(out, "\"")
+            } else if nc == 92 { // '\\'
+                out = str.Concat(out, "\\")
+            } else {
+                out = str.Concat(out, str.Substr(body, i, 2))
+            }
+            i = i + 2
+        } else {
+            out = str.Concat(out, str.Substr(body, i, 1))
+            i = i + 1
+        }
+    }
+    return out
+}
+
+// parseArray validates and normalizes an array literal. Elements must be
+// double-quoted strings or integer literals separated by commas. The
+// returned string is the canonical single-line form: elements joined as
+// unquoted text separated by the byte 0x01 is avoided — instead the raw
+// normalized text is kept and GetArray re-splits it. Here we only check
+// syntax; element extraction happens in splitArray.
+fn validArray(v: string, line: int) -> string {
+    inner := str.Substr(v, 1, str.Len(v) - 2)
+    // Empty array is fine.
+    if str.Len(str.Trim(inner)) == 0 {
+        return ""
+    }
+    cur := ""
+    inQ := false
+    haveElem := false
+    n := str.Len(inner)
+    err := ""
+    for i := 0; i < n; i = i + 1 {
+        c := inner[i]
+        if inQ {
+            if c == 34 && inner[i - 1] != 92 {
+                inQ = false
+            }
+        } else if c == 34 {
+            if str.Len(str.Trim(cur)) > 0 {
+                return "line " + itoa(line) + ": unexpected text before string element in array"
+            }
+            inQ = true
+        } else if c == 44 { // ','
+            if !checkElem(cur, line) {
+                err = "line " + itoa(line) + ": invalid array element: " + str.Trim(cur)
+                return err
+            }
+            cur = ""
+            haveElem = false
+        } else {
+            haveElem = true
+        }
+        if c != 44 || inQ {
+            cur = str.Concat(cur, str.Substr(inner, i, 1))
+        }
+    }
+    if inQ {
+        return "line " + itoa(line) + ": unterminated string in array"
+    }
+    if haveElem || str.Len(str.Trim(cur)) > 0 {
+        if !checkElem(cur, line) {
+            return "line " + itoa(line) + ": invalid array element: " + str.Trim(cur)
+        }
+    }
+    return ""
+}
+
+// checkElem reports whether one array element is a quoted string or an int.
+fn checkElem(e: string, line: int) -> bool {
+    t := str.Trim(e)
+    n := str.Len(t)
+    if n == 0 {
+        return true // trailing comma tolerance handled by caller
+    }
+    if t[0] == 34 {
+        return n >= 2 && t[n - 1] == 34
+    }
+    return validInt(t)
+}
+
+// itoa renders a small positive int as decimal text (no strconv dep here
+// to keep boardtoml import-light).
+fn itoa(n: int) -> string {
+    if n == 0 {
+        return "0"
+    }
+    digits := ""
+    v := n
+    if v < 0 {
+        v = 0 - v
+    }
+    for v > 0 {
+        d := v - (v / 10) * 10
+        digits = str.Concat(str.Substr("0123456789", d, 1), digits)
+        v = v / 10
+    }
+    if n < 0 {
+        return "-" + digits
+    }
+    return digits
+}
+
+// splitArray extracts element texts from a validated array literal.
+// Quoted strings are unquoted; integers keep their digit text.
+fn splitArray(v: string) -> []string {
+    var out []string
+    t := str.Trim(v)
+    if str.Len(t) < 2 {
+        return out
+    }
+    inner := str.Substr(t, 1, str.Len(t) - 2)
+    cur := ""
+    inQ := false
+    n := str.Len(inner)
+    for i := 0; i < n; i = i + 1 {
+        c := inner[i]
+        if inQ {
+            if c == 34 && inner[i - 1] != 92 {
+                inQ = false
+            }
+        } else if c == 34 {
+            inQ = true
+        }
+        if c == 44 && !inQ {
+            el := str.Trim(cur)
+            if str.Len(el) > 0 {
+                out = append(out, unescapeString(unquote(el)))
+            }
+            cur = ""
+        } else {
+            cur = str.Concat(cur, str.Substr(inner, i, 1))
+        }
+    }
+    el := str.Trim(cur)
+    if str.Len(el) > 0 {
+        out = append(out, unescapeString(unquote(el)))
+    }
+    return out
+}
+
+// Parse parses TOML-subset content into a Doc. The second return value is
+// "" on success or "line N: <message>" describing the first problem.
+pub fn Parse(content: string) -> (Doc, string) {
+    var d Doc
+    section := ""
+    lines := str.Split(content, "\n")
+    for i := 0; i < len(lines); i = i + 1 {
+        lineNo := i + 1
+        raw := str.Replace(lines[i], "\r", "")
+        cleaned := str.Trim(stripComment(raw))
+        if str.Len(cleaned) == 0 {
+            continue
+        }
+        if str.StartsWith(cleaned, "[") {
+            if !str.EndsWith(cleaned, "]") {
+                return d, "line " + itoa(lineNo) + ": malformed section header (missing ']')"
+            }
+            name := str.Trim(str.Substr(cleaned, 1, str.Len(cleaned) - 2))
+            if str.Len(name) == 0 {
+                return d, "line " + itoa(lineNo) + ": empty section name"
+            }
+            for k := 0; k < str.Len(name); k = k + 1 {
+                if !isKeyChar(name[k]) {
+                    return d, "line " + itoa(lineNo) + ": invalid character in section name: " + name
+                }
+            }
+            section = name
+            continue
+        }
+        eq := str.IndexOf(cleaned, "=")
+        if eq < 0 {
+            return d, "line " + itoa(lineNo) + ": expected '=' after key"
+        }
+        key := str.Trim(str.Substr(cleaned, 0, eq))
+        if str.Len(key) == 0 {
+            return d, "line " + itoa(lineNo) + ": empty key"
+        }
+        for k := 0; k < str.Len(key); k = k + 1 {
+            if !isKeyChar(key[k]) {
+                return d, "line " + itoa(lineNo) + ": invalid character in key: " + key
+            }
+        }
+        val := str.Trim(str.Substr(cleaned, eq + 1, str.Len(cleaned) - eq - 1))
+        if str.Len(val) == 0 {
+            return d, "line " + itoa(lineNo) + ": missing value for key: " + key
+        }
+        // Multi-line arrays: keep consuming lines until the ']' appears.
+        if str.StartsWith(val, "[") && !str.Contains(val, "]") {
+            closed := false
+            for i + 1 < len(lines) {
+                i = i + 1
+                more := str.Trim(stripComment(str.Replace(lines[i], "\r", "")))
+                val = str.Concat(val, str.Concat(" ", more))
+                if str.Contains(more, "]") {
+                    closed = true
+                    break
+                }
+            }
+            if !closed {
+                return d, "line " + itoa(lineNo) + ": unterminated array value"
+            }
+        }
+        fullKey := key
+        if str.Len(section) > 0 {
+            fullKey = str.Concat(section, str.Concat(".", key))
+        }
+        kind := ""
+        norm := val
+        first := val[0]
+        if first == 34 { // '"'
+            if str.Len(val) < 2 || val[str.Len(val) - 1] != 34 {
+                return d, "line " + itoa(lineNo) + ": unterminated string value"
+            }
+            kind = "string"
+            norm = unescapeString(str.Substr(val, 1, str.Len(val) - 2))
+        } else if first == 91 { // '['
+            if !str.EndsWith(val, "]") {
+                return d, "line " + itoa(lineNo) + ": unterminated array value"
+            }
+            aerr := validArray(val, lineNo)
+            if str.Len(aerr) > 0 {
+                return d, aerr
+            }
+            kind = "array"
+            norm = val
+        } else if str.Equal(val, "true") || str.Equal(val, "false") {
+            kind = "bool"
+        } else if validInt(val) {
+            kind = "int"
+        } else {
+            return d, "line " + itoa(lineNo) + ": unsupported value for key " + key + ": " + val
+        }
+        if Has(d, fullKey) {
+            return d, "line " + itoa(lineNo) + ": duplicate key: " + fullKey
+        }
+        d.Entries = append(d.Entries, Entry{Key: fullKey, Value: norm, Kind: kind, Line: lineNo})
+    }
+    return d, ""
+}
+
+// Has reports whether key exists in the document.
+pub fn Has(self: Doc, key: string) -> bool {
+    for i := 0; i < len(self.Entries); i = i + 1 {
+        if str.Equal(self.Entries[i].Key, key) {
+            return true
+        }
+    }
+    return false
+}
+
+// Get returns the text value for key, or def when absent. Strings are
+// returned unquoted; arrays and scalars as their normalized source text.
+pub fn Get(self: Doc, key: string, def: string) -> string {
+    for i := 0; i < len(self.Entries); i = i + 1 {
+        if str.Equal(self.Entries[i].Key, key) {
+            return self.Entries[i].Value
+        }
+    }
+    return def
+}
+
+// KindOf returns the entry kind ("string"|"int"|"bool"|"array") or "".
+pub fn KindOf(self: Doc, key: string) -> string {
+    for i := 0; i < len(self.Entries); i = i + 1 {
+        if str.Equal(self.Entries[i].Key, key) {
+            return self.Entries[i].Kind
+        }
+    }
+    return ""
+}
+
+// GetInt returns the integer value for key, or def when absent or malformed.
+pub fn GetInt(self: Doc, key: string, def: int) -> int {
+    for i := 0; i < len(self.Entries); i = i + 1 {
+        e := self.Entries[i]
+        if str.Equal(e.Key, key) {
+            if str.Equal(e.Kind, "int") && validInt(e.Value) {
+                return ParseIntText(e.Value)
+            }
+            return def
+        }
+    }
+    return def
+}
+
+// GetBool returns the boolean value for key, or def when absent or not a bool.
+pub fn GetBool(self: Doc, key: string, def: bool) -> bool {
+    for i := 0; i < len(self.Entries); i = i + 1 {
+        e := self.Entries[i]
+        if str.Equal(e.Key, key) {
+            if str.Equal(e.Value, "true") {
+                return true
+            }
+            if str.Equal(e.Value, "false") {
+                return false
+            }
+            return def
+        }
+    }
+    return def
+}
+
+// GetArray returns the elements of an array value as strings (quoted
+// strings unquoted, integers as digit text). Missing or non-array keys
+// yield an empty slice.
+pub fn GetArray(self: Doc, key: string) -> []string {
+    var out []string
+    for i := 0; i < len(self.Entries); i = i + 1 {
+        e := self.Entries[i]
+        if str.Equal(e.Key, key) {
+            if !str.Equal(e.Kind, "array") {
+                return out
+            }
+            return splitArray(e.Value)
+        }
+    }
+    return out
+}
+
+// Keys returns all dotted keys in document order.
+pub fn Keys(self: Doc) -> []string {
+    var out []string
+    for i := 0; i < len(self.Entries); i = i + 1 {
+        out = append(out, self.Entries[i].Key)
+    }
+    return out
+}
+
+// Set inserts or replaces a key in the document (used for inheritance merges).
+pub fn Set(d: *Doc, key: string, value: string, kind: string) {
+    for i := 0; i < len(d.Entries); i = i + 1 {
+        if str.Equal(d.Entries[i].Key, key) {
+            d.Entries[i].Value = value
+            d.Entries[i].Kind = kind
+            return
+        }
+    }
+    d.Entries = append(d.Entries, Entry{Key: key, Value: value, Kind: kind, Line: 0})
+}
+
+// Merge produces a new document with every base entry, overridden and/or
+// extended by the child's entries (base first, child wins on conflicts).
+pub fn Merge(base: Doc, child: Doc) -> Doc {
+    var out Doc
+    for i := 0; i < len(base.Entries); i = i + 1 {
+        out.Entries = append(out.Entries, base.Entries[i])
+    }
+    for i := 0; i < len(child.Entries); i = i + 1 {
+        e := child.Entries[i]
+        Set(&out, e.Key, e.Value, e.Kind)
+    }
+    return out
+}

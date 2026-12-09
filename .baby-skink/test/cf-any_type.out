@@ -1,0 +1,2 @@
+tests/compilefail/any_type.skink 21:12: warning: unused variable "x"
+tests/compilefail/any_type.skink:20:5: error: unsupported or unknown type 'any'
