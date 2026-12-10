@@ -124,6 +124,11 @@ PASS frontend_test.TestLoadSyntaxError
 PASS frontend_test.TestLoadCheckerError
 PASS frontend_test.TestReturnedProgramUsefulness
 PASS frontend_test.TestGenericMonomorphizedDeclsAreAppended
+PASS simrun_test.TestLoadScriptCompilesStimuli
+PASS simrun_test.TestLoadScriptDefaultTimeout
+PASS simrun_test.TestLoadScriptValidation
+PASS simrun_test.TestEvaluateLog
+PASS simrun_test.TestArrayOfTablesParsing
 PASS toolchain_test.TestSplitWords
 PASS toolchain_test.TestAvailable
 PASS toolchain_test.TestRunStatuses

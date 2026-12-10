@@ -30,7 +30,8 @@ Contents:
 20. [Using a custom or cloned board profile](#20-using-a-custom-or-cloned-board-profile)
 21. [Inspecting the generated C](#21-inspecting-the-generated-c)
 22. [What is not supported yet](#22-what-is-not-supported-yet)
-23. [Troubleshooting](#23-troubleshooting)
+23. [Testing in simulation](#23-testing-in-simulation)
+24. [Troubleshooting](#24-troubleshooting)
 
 ## 1. Getting set up
 
@@ -828,7 +829,39 @@ If a project needs one of these today, the honest answer is that baby-skink
 cannot do it yet — check `docs/language-support.md` for the current state,
 because this file is updated with every feature that lands.
 
-## 23. Troubleshooting
+## 23. Testing in simulation
+
+`--simulate` executes the compiled firmware — the same HEX image you would
+flash — in a simavr-backed virtual AVR, no hardware needed:
+
+```bash
+baby-skink --board uno --simulate examples/uno/serial_hello.skink
+```
+
+UART output streams live on your terminal and keystrokes are injected into
+the firmware's UART RX. `--sim-runfor <ms>` bounds the virtual execution
+time (default 10000). One-time setup is `make sim`, which fetches and
+builds simavr at a pinned commit; everything else in baby-skink works
+without it.
+
+Test mode adds scripted hardware stimulation and expectations:
+
+```bash
+baby-skink --board uno --simulate --sim-script tests/sim/bump_sensor.sim.toml     examples/uno/bump_sensor.skink
+# sim: PASS (2 expectations)
+```
+
+Scripts are TOML: timed pin/ADC/UART/encoder stimuli, reactive echo rules
+for trigger-response sensors, and expectations over the UART output and
+pin transitions. Because simulation time is virtual, results are exactly
+reproducible — there is no flaky-test budget anywhere in this design.
+This is the behavioral verification layer for the runtime drivers:
+interrupt capture, debounce timing, quadrature decoding, and UART protocol
+are all regression-tested this way in `tests/sim/`, and your own firmware
+logic can be too. The full script format and the honest scope limits (no
+I2C/SPI device models, no electromechanics) are in `docs/simulator.md`.
+
+## 24. Troubleshooting
 
 **`error: entry function 'main' was not found in local declarations`** —
 your file needs `fn main()` or `fn main() -> int` in `module main`, or you

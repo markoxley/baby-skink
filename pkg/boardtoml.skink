@@ -319,6 +319,11 @@ fn splitArray(v: string) -> []string {
 pub fn Parse(content: string) -> (Doc, string) {
     var d Doc
     section := ""
+    // array-of-tables state: [[name]] sections are numbered per name in
+    // order of appearance, so entries land at keys like input.0.pin,
+    // input.1.pin — preserving entry order without a nested document model.
+    aotNames := []string{}
+    aotCounts := []int{}
     lines := str.Split(content, "\n")
     for i := 0; i < len(lines); i = i + 1 {
         lineNo := i + 1
@@ -330,6 +335,36 @@ pub fn Parse(content: string) -> (Doc, string) {
         if str.StartsWith(cleaned, "[") {
             if !str.EndsWith(cleaned, "]") {
                 return d, "line " + itoa(lineNo) + ": malformed section header (missing ']')"
+            }
+            if str.StartsWith(cleaned, "[[") {
+                if !str.EndsWith(cleaned, "]]") {
+                    return d, "line " + itoa(lineNo) + ": malformed array-of-tables header (missing ']]')"
+                }
+                name := str.Trim(str.Substr(cleaned, 2, str.Len(cleaned) - 4))
+                if str.Len(name) == 0 {
+                    return d, "line " + itoa(lineNo) + ": empty array-of-tables name"
+                }
+                for k := 0; k < str.Len(name); k = k + 1 {
+                    if !isKeyChar(name[k]) {
+                        return d, "line " + itoa(lineNo) + ": invalid character in array-of-tables name: " + name
+                    }
+                }
+                idx := -1
+                for k := 0; k < len(aotNames); k = k + 1 {
+                    if str.Equal(aotNames[k], name) {
+                        idx = k
+                        break
+                    }
+                }
+                if idx < 0 {
+                    aotNames = append(aotNames, name)
+                    aotCounts = append(aotCounts, 1)
+                    section = name + ".0"
+                } else {
+                    aotCounts[idx] = aotCounts[idx] + 1
+                    section = name + "." + itoa(aotCounts[idx] - 1)
+                }
+                continue
             }
             name := str.Trim(str.Substr(cleaned, 1, str.Len(cleaned) - 2))
             if str.Len(name) == 0 {
@@ -491,6 +526,27 @@ pub fn GetArray(self: Doc, key: string) -> []string {
         }
     }
     return out
+}
+
+// ArrayCount returns how many array-of-tables entries exist for name by
+// probing the numbered keys the parser produces for [[name]] sections.
+pub fn ArrayCount(self: Doc, name: string) -> int {
+    n := 0
+    for {
+        probe := name + "." + itoa(n) + "."
+        found := false
+        for i := 0; i < len(self.Entries); i = i + 1 {
+            if str.StartsWith(self.Entries[i].Key, probe) {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return n
+        }
+        n = n + 1
+    }
+    return n
 }
 
 // Keys returns all dotted keys in document order.

@@ -1164,6 +1164,21 @@ if command -v avr-gcc >/dev/null 2>&1; then
         cat .baby-skink/test/interrupts-mega-build.log >&2 || true
     fi
 
+    # Simulation run-mode smoke test: real firmware executes in simavr
+    # and its UART output appears on stdout. This is the end-to-end proof
+    # of the --simulate pipeline; behavioral test coverage is in tests/sim.
+    if test -x sim/simrunner; then
+        if ./baby-skink --board uno -o .baby-skink/test/simhello --simulate --sim-runfor 2000 examples/uno/serial_hello.skink >.baby-skink/test/simhello.out 2>&1 && \
+           grep -q 'hello from uno' .baby-skink/test/simhello.out; then
+            ok "simulated uno firmware prints over UART (--simulate run mode)"
+        else
+            bad "simulated uno firmware prints over UART (--simulate run mode)"
+            cat .baby-skink/test/simhello.out >&2 || true
+        fi
+    else
+        echo "ok sim tests skipped (simrunner not built; run 'make sim')"
+    fi
+
     # The combined fixture pulls every peripheral driver into one image on
     # both AVR MCUs, catching register-name divergences between the 328P
     # and 2560 compilation paths.
@@ -1201,6 +1216,32 @@ else
         cat .baby-skink/test/uno-missing.log >&2
     fi
     printf 'skip uno blink produces ELF and HEX (avr-gcc not installed)\n'
+fi
+
+# ---- simulation: scripted behavioral tests in simavr -------------------
+# Every tests/sim/*.sim.toml pairs a firmware with a stimulus/expectation
+# script. These are the behavioral tests of the runtime drivers: interrupt
+# capture, debounce timing, quadrature decoding, UART protocol, reactive
+# sensor patterns, ADC conversion — all reproducible exactly because
+# simulation time is virtual.
+if test -x sim/simrunner; then
+    for script in tests/sim/*.sim.toml; do
+        test -f "$script" || continue
+        name=$(basename "$script" .sim.toml)
+        firmware=$(grep '^firmware' "$script" | head -1 | sed 's/.*= *"\(.*\)"/\1/')
+        if test -z "$firmware"; then
+            bad "sim $name: script declares no firmware"
+            continue
+        fi
+        if ./baby-skink --board uno -o ".baby-skink/test/sim-$name" --simulate --sim-script "$script" "$firmware" >".baby-skink/test/sim-$name.out" 2>&1; then
+            ok "sim $name"
+        else
+            bad "sim $name"
+            cat ".baby-skink/test/sim-$name.out" >&2 || true
+        fi
+    done
+else
+    echo "ok sim scripted tests skipped (simrunner not built; run 'make sim')"
 fi
 
 # ---- summary -----------------------------------------------------------

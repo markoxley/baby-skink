@@ -1,0 +1,182 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/simrun_test.skink
+// Purpose: Unit tests for the simulation test-script compiler
+//          (pkg/simrun): TOML parsing through boardtoml arrays-of-tables,
+//          board-metadata validation, protocol compilation, and event-log
+//          expectation evaluation.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module simrun_test
+
+import "std/str"
+import "std/fs"
+import "std/testing"
+import "pkg/simrun"
+import "pkg/boardtoml"
+
+// writeScript writes a temporary script file and returns its path.
+fn writeScript(name: string, content: string) -> string {
+    path := "/tmp/simrun_test_" + name
+    fs.WriteAll(path, content)
+    return path
+}
+
+// TestLoadScriptCompilesStimuli verifies that each stimulus kind compiles
+// to the correct line-protocol entry, including the multi-byte spacing of
+// uart_text injection.
+pub fn TestLoadScriptCompilesStimuli() {
+    src := `
+[meta]
+timeout_ms = 3000
+
+[[input]]
+at_ms = 100
+pin = 2
+value = 0
+
+[[input]]
+at_ms = 50
+uart_text = "AB"
+
+[[input]]
+at_ms = 60
+adc = 0
+millivolts = 2500
+
+[[input]]
+at_ms = 200
+quad_a = 2
+quad_b = 3
+quad_steps = 10
+quad_period_us = 2000
+quad_direction = "cw"
+
+[[rule]]
+on_pin = 5
+edge = "rise"
+pulse_pin = 6
+pulse_level = "high"
+width_us = 12000
+after_us = 250
+`
+    path := writeScript("compile.toml", src)
+    sim, err := simrun.LoadScript(path, 20, 6)
+    fs.Remove(path)
+    testing.AssertEqualString("", err, "valid script loads without error")
+    testing.AssertContains(sim.protocol, "at 100000 pin 2 0", "digital pin stimulus compiles")
+    testing.AssertContains(sim.protocol, "at 50000 uart 65", "first uart byte compiles")
+    testing.AssertContains(sim.protocol, "at 51000 uart 66", "second uart byte spaced 1ms")
+    testing.AssertContains(sim.protocol, "at 60000 adc 0 2500", "adc stimulus compiles")
+    testing.AssertContains(sim.protocol, "at 200000 quad 2 3 10 2000 cw", "quadrature stimulus compiles")
+    testing.AssertContains(sim.protocol, "on pin 5 rise pulse 6 high 12000 after 250", "reactive rule compiles")
+    testing.AssertContains(sim.protocol, "runfor 3000000", "explicit timeout wins")
+    testing.AssertEqualInt(3000000, sim.runforUs, "runfor derived from meta timeout")
+}
+
+// TestLoadScriptDefaultTimeout verifies that without meta.timeout_ms the
+// budget outlasts the final stimulus by one second.
+pub fn TestLoadScriptDefaultTimeout() {
+    src := `
+[[input]]
+at_ms = 500
+pin = 2
+value = 0
+`
+    path := writeScript("timeout.toml", src)
+    sim, err := simrun.LoadScript(path, 20, 6)
+    fs.Remove(path)
+    testing.AssertEqualString("", err, "script loads")
+    testing.AssertEqualInt(1500000, sim.runforUs, "default budget is last stimulus plus one second")
+}
+
+// TestLoadScriptValidation covers the board-metadata validation paths:
+// impossible pins and channels are script-authoring bugs and must be
+// diagnosed rather than silently stimulating nothing.
+pub fn TestLoadScriptValidation() {
+    cases := []string{
+        "[[input]]\nat_ms = 1\npin = 25\nvalue = 0\n",
+        "[[input]]\nat_ms = 1\npin = 2\nvalue = 3\n",
+        "[[input]]\nat_ms = 1\nadc = 9\nmillivolts = 1000\n",
+        "[[input]]\nat_ms = 1\nadc = 0\nmillivolts = 6000\n",
+        "[[input]]\nat_ms = 1\nuart_byte = 300\n",
+        "[[input]]\nat_ms = 1\nquad_a = 2\nquad_b = 2\nquad_steps = 4\nquad_period_us = 100\n",
+    }
+    wants := []string{
+        "pin 25 is outside the board's GPIO range",
+        "stimulus value must be 0 or 1",
+        "ADC channel 9 is outside the board's range",
+        "millivolts must be 0..5000",
+        "uart_byte must be 0..255",
+        "quadrature channels must be two distinct pins",
+    }
+    for i := 0; i < len(cases); i = i + 1 {
+        path := writeScript("bad.toml", cases[i])
+        _, err := simrun.LoadScript(path, 20, 6)
+        fs.Remove(path)
+        testing.AssertTrue(str.Contains(err, wants[i]), "validation diagnoses: " + wants[i] + " (got: " + err + ")")
+    }
+}
+
+// TestEvaluateLog covers expectation matching against reconstructed event
+// logs: UART byte-stream assembly, all four expectation kinds, and
+// rising-edge pulse counting.
+pub fn TestEvaluateLog() {
+    log := "boot 0\nuart 100 104\nuart 200 101\nuart 300 13\nuart 400 10\npin 13 1 170\npin 13 0 500\npin 13 1 1000\npin 9 1 2000\ndone 3000\n"
+    var e1 simrun.Expectation
+    var e2 simrun.Expectation
+    var e3 simrun.Expectation
+    var e4 simrun.Expectation
+    e1.kind = "uart_contains"
+    e1.text = "he"
+    e2.kind = "pin_pulses"
+    e2.pin = 13
+    e2.count = 2
+    e3.kind = "uart_not_contains"
+    e3.text = "zz"
+    e4.kind = "pin_pulses"
+    e4.pin = 9
+    e4.count = 1
+    fails := simrun.EvaluateLog([]simrun.Expectation{e1, e2, e3, e4}, log)
+    testing.AssertEqualInt(0, len(fails), "matching expectations produce no failures")
+
+    var bad simrun.Expectation
+    bad.kind = "uart_contains"
+    bad.text = "xyz"
+    fails = simrun.EvaluateLog([]simrun.Expectation{bad}, log)
+    testing.AssertEqualInt(1, len(fails), "mismatched expectation fails")
+    testing.AssertTrue(str.Contains(fails[0], "xyz"), "failure names the missing text")
+
+    var badPin simrun.Expectation
+    badPin.kind = "pin_pulses"
+    badPin.pin = 13
+    badPin.count = 5
+    fails = simrun.EvaluateLog([]simrun.Expectation{badPin}, log)
+    testing.AssertEqualInt(1, len(fails), "wrong pulse count fails")
+    testing.AssertTrue(str.Contains(fails[0], "got 2"), "failure reports the actual count")
+
+    var eq simrun.Expectation
+    eq.kind = "uart_equals"
+    eq.text = "he\r\n"
+    fails = simrun.EvaluateLog([]simrun.Expectation{eq}, log)
+    testing.AssertEqualInt(0, len(fails), "uart_equals matches the exact byte stream including CR")
+}
+
+// TestArrayOfTablesParsing guards the boardtoml array-of-tables extension
+// itself: [[name]] sections must number entries in order of appearance.
+pub fn TestArrayOfTablesParsing() {
+    d, err := boardtoml.Parse("[[input]]\nat_ms = 1\n\n[[input]]\nat_ms = 2\n\n[[input]]\nat_ms = 3\n")
+    testing.AssertEqualString("", err, "array-of-tables parses")
+    testing.AssertEqualInt(3, boardtoml.ArrayCount(d, "input"), "three entries counted")
+    testing.AssertEqualInt(1, boardtoml.GetInt(d, "input.0.at_ms", 0), "first entry at index 0")
+    testing.AssertEqualInt(3, boardtoml.GetInt(d, "input.2.at_ms", 0), "third entry at index 2")
+    testing.AssertEqualInt(0, boardtoml.ArrayCount(d, "missing"), "absent arrays count zero")
+}

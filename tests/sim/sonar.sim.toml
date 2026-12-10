@@ -1,0 +1,31 @@
+# Copyright 2026 Mark Oxley. All rights reserved.
+#
+# Project: baby-skink — MCU-targeting Skink compiler.
+#          Reuses the canonical Skink frontend, emits portable C99, and
+#          links through each board's direct vendor toolchain.
+#
+# File:    tests/sim/sonar.sim.toml
+# Purpose: Simulation test script: reactive echo-pulse rule playing the part of an ultrasonic sensor.
+# Author:  Mark Oxley
+# Created: 2026
+#
+# SPDX-License-Identifier: MIT
+#
+# See the LICENSE file in the repository root for the full license text.
+# Reactive-rule test: when the firmware raises the trigger pin, the
+# simulator answers with a 12 ms echo pulse after 250us — the HC-SR04
+# pattern. The firmware's measured width must match the scripted width.
+[meta]
+firmware = "tests/sim/sonar.skink"
+timeout_ms = 1500
+
+[[rule]]
+on_pin = 5
+edge = "rise"
+pulse_pin = 6
+pulse_level = "high"
+width_us = 12000
+after_us = 250
+
+[[expect]]
+uart_contains = "echo: 120"

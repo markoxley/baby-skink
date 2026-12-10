@@ -1,0 +1,48 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/sim/sonar.skink
+// Purpose: Simulation fixture firmware: HC-SR04-style trigger/pulse-width measurement loop for reactive-rule tests.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Fixture: HC-SR04-style measurement — 10us trigger pulse on pin 5,
+// then busy-measure the echo pulse width on pin 6. This is the pattern
+// ultrasonic sensor firmware uses; the simulation's reactive rules play
+// the sensor's part.
+module main
+
+import "mcu/gpio"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+fn main() {
+    uart.Init(9600)
+    gpio.Mode(5, gpio.PIN_OUTPUT)
+    gpio.Mode(6, gpio.PIN_INPUT)
+    for {
+        gpio.Write(5, gpio.LOW)
+        timer.DelayUs(2)
+        gpio.Write(5, gpio.HIGH)
+        timer.DelayUs(10)
+        gpio.Write(5, gpio.LOW)
+        start := timer.Micros()
+        for gpio.Read(6) == 0 && timer.Micros() - start < int64(30000) {
+        }
+        rise := timer.Micros()
+        for gpio.Read(6) == 1 && timer.Micros() - rise < int64(30000) {
+        }
+        width := timer.Micros() - rise
+        if width > int64(0) && width < int64(30000) {
+            io.PrintLine("echo: " + io.Itoa64(width))
+        }
+        timer.DelayMs(500)
+    }
+}
