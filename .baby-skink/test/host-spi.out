@@ -1,0 +1,1 @@
+tests/compilefail/host_spi.skink:19:1: error: import "mcu/spi" is not supported on board 'host' (no SPI peripheral metadata)

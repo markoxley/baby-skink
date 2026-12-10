@@ -1,0 +1,80 @@
+# baby-skink — project notes
+
+baby-skink is the MCU-targeting Skink compiler: it reuses the canonical
+Skink resolver/checker, lowers checked programs to portable C99, and links
+them with each board's direct vendor toolchain. Board support is
+data-driven through TOML profiles under `boards/`.
+
+## Build & test commands
+
+- `make` / `make check` — typecheck (`skink -check`) and build the compiler.
+  The Makefile pins `SKINK_ROOT`/`SKINK_HOME` to the canonical checkout at
+  `../../skink`; use the make targets rather than invoking skink manually.
+- `bash tests/unit.sh` — compiler-package unit suites (Skink, `std/testing`).
+- `bash tests/runtime.sh` — host C runtime ABI tests.
+- `bash tests/harness.sh` — full end-to-end harness (host runs, AVR artifacts,
+  compile-fail fixtures). AVR tests skip cleanly when avr-gcc is absent.
+- `make coverage` — instrumented coverage measurement. **Slow: the canonical
+  compiler instruments the full checker/emitter dependency graph, expect
+  15+ minutes.** Never run coverage concurrently with any other test/build
+  invocation — `tests/unit.sh`, `tests/harness.sh` and `make coverage` all
+  compile through the same `pkg/__unit_tests_bin` output path, so concurrent
+  runs corrupt each other. Harness first, then coverage, strictly in
+  sequence. Killing a wrapper shell does not kill its compiler children —
+  check for stray `skink`/`clang` processes before restarting.
+
+## Hard rules
+
+- **Every behavior change ships with regression tests** and documentation
+  updates. New tests should fail before the fix and pass after.
+- **Nothing silently degrades**: unsupported constructs are source-positioned
+  compile-time errors, never placeholder code. A board capability or
+  peripheral key is a gate, not proof of implementation — do not advertise
+  it in a profile until the backend/runtime exists.
+- Generated C and the runtime must compile **warning-free under
+  `-Wall -Wextra -Werror`** with avr-gcc for both ATmega328P and ATmega2560.
+- New files need the standard copyright/purpose header (copy the shape from
+  any existing source file), doc comments on exported functions/types.
+
+## Architecture map
+
+- `baby_skink.skink` — driver/CLI; `makeTarget` translates board profiles
+  into `emit_c.Target`.
+- `pkg/emit_c.skink` — the C99 emitter (the bulk of the compiler).
+- `pkg/board*.skink` — TOML board-profile discovery/inheritance/validation.
+- `home/std`, `home/mcu` — the no-std overlay library visible to firmware.
+- `runtime/core` portable runtime, `runtime/arch/avr` AVR drivers,
+  `runtime/board` per-board init. `runtime/include/skink_rt.h` is the ABI
+  contract generated code compiles against.
+- `docs/` — user-guide, boards, language-support, runtime, toolchains,
+  coverage. Keep them in sync with every feature change.
+
+## Peripheral-support checklist (learned adding ADC/I2C/SPI/PWM)
+
+1. AVR driver(s) in `runtime/arch/avr/` guarded by `#ifdef __AVR__`, using
+   direct register access for both MCUs (watch for register/bit divergences
+   such as MUX5 in ADCSRB and the 2560's extra timers).
+2. Overlay module in `home/mcu/` — ordinary Skink wrapping `extern` hooks;
+   no emitter mapping needed unless compile-time literal validation applies.
+3. Board metadata already lives in `[peripherals]` (`adc_channels`,
+   `pwm_pins`, `spi_count`, `i2c_count`); `Target` fields are populated in
+   `makeTarget` and import gating happens in `scanImport`.
+4. Add driver translation units to `artifact.runtime_sources` in the base
+   `boards/avr/*.toml` — and remember child profiles like `nano.toml`
+   override that array wholesale and need the same additions.
+5. Tests: host compile-fail fixtures per module, positive AVR fixture
+   cross-compiled for both MCUs, harness symbol-linkage checks, emitter
+   unit tests. Examples belong in `examples/uno/` and must compile for
+   mega2560 too.
+
+## Gotchas
+
+- Discarded non-void call results (and any non-call expression statement)
+  must be void-cast in generated C or avr-gcc `-Werror=unused-value` fails;
+  see `emitDiscardStmtExpr`.
+- `grep -q` in pipelines under `pipefail` causes SIGPIPE false failures
+  with large producer output (see the avr-objdump ISR check in the harness).
+- Timer0 runs in fast PWM mode (not normal mode) so PWM on the timer0 pins
+  coexists with the millis time base, matching the Arduino core; overflow
+  period is identical either way.
+- Import aliases use `import "path" as name` syntax.

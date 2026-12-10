@@ -506,6 +506,53 @@ else
     fi
 fi
 
+# Each host peripheral import must be rejected with a diagnostic naming
+# the module: the host smoke target has no physical buses.
+for mod in adc i2c spi pwm irq; do
+    if ./baby-skink --board host --check "tests/compilefail/host_$mod.skink" >".baby-skink/test/host-$mod.out" 2>&1; then
+        bad "host mcu/$mod import is rejected"
+    else
+        if grep -q "mcu/$mod" ".baby-skink/test/host-$mod.out"; then
+            ok "host mcu/$mod import is rejected"
+        else
+            bad "host mcu/$mod diagnostic names the module"
+            cat ".baby-skink/test/host-$mod.out" >&2
+        fi
+    fi
+done
+
+# Literal peripheral arguments outside board metadata are compile errors.
+expect_compile_fail "uno out-of-range ADC channel is rejected" uno tests/compilefail/uno_bad_adc_channel.skink \
+    "ADC channel 6" "range 0..5"
+expect_compile_fail "uno non-PWM pin is rejected" uno tests/compilefail/uno_bad_pwm_pin.skink \
+    "pin 4 is not PWM-capable" "3, 5, 6, 9, 10, 11"
+expect_compile_fail "mega2560 non-PWM pin is rejected" mega2560 tests/compilefail/mega_bad_pwm_pin.skink \
+    "pin 14 is not PWM-capable"
+expect_compile_fail "uno non-interrupt pin is rejected" uno tests/compilefail/uno_bad_irq_pin.skink \
+    "pin 4 has no external interrupt" "interrupt pins: 2, 3"
+expect_compile_fail "identical quadrature pins are rejected" uno tests/compilefail/uno_same_quad_pins.skink \
+    "quadrature channels must be two distinct pins"
+
+# The same fixtures must be ACCEPTED on boards whose metadata permits them:
+# the Nano exposes 8 ADC channels and the Mega drives PWM on pin 4. These
+# positive controls prove the rejections are board-data-driven rather than
+# hard-coded.
+if ./baby-skink --board nano --check tests/compilefail/uno_bad_adc_channel.skink >/dev/null 2>&1; then
+    ok "nano accepts ADC channel 6 (board-data-driven validation)"
+else
+    bad "nano accepts ADC channel 6 (board-data-driven validation)"
+fi
+if ./baby-skink --board mega2560 --check tests/compilefail/uno_bad_pwm_pin.skink >/dev/null 2>&1; then
+    ok "mega2560 accepts PWM on pin 4 (board-data-driven validation)"
+else
+    bad "mega2560 accepts PWM on pin 4 (board-data-driven validation)"
+fi
+if ./baby-skink --board mega2560 --check tests/compilefail/uno_bad_irq_pin.skink >/dev/null 2>&1; then
+    bad "mega2560 rejects interrupt on pin 4 (interrupt pins differ from PWM)"
+else
+    ok "mega2560 rejects interrupt on pin 4 (interrupt pins differ from PWM)"
+fi
+
 if ./baby-skink --board host --check tests/compilefail/errorprop_no_error_return.skink >.baby-skink/test/errorprop-no-error.out 2>&1; then
     bad "error propagation without an error return is rejected"
 else
@@ -1071,6 +1118,78 @@ if command -v avr-gcc >/dev/null 2>&1; then
     else
         bad "uno UART serial example cross-compiles warning-free"
         cat .baby-skink/test/serial-build.log >&2 || true
+    fi
+
+    # The peripheral examples exercise the ADC, PWM and I2C drivers end
+    # to end; -Werror in the board cflags makes "cross-compiles" mean
+    # "cross-compiles warning-free".
+    for ex in analog_read pwm_fade i2c_eeprom; do
+        if ./baby-skink --board uno -o ".baby-skink/test/$ex" "examples/uno/$ex.skink" >".baby-skink/test/$ex-build.log" 2>&1 && \
+           test -f ".baby-skink/test/$ex.hex"; then
+            ok "uno $ex example cross-compiles warning-free"
+        else
+            bad "uno $ex example cross-compiles warning-free"
+            cat ".baby-skink/test/$ex-build.log" >&2 || true
+        fi
+    done
+
+    # The interrupt examples exercise the capture driver end to end.
+    for ex in bump_sensor encoder; do
+        if ./baby-skink --board uno -o ".baby-skink/test/$ex" "examples/uno/$ex.skink" >".baby-skink/test/$ex-build.log" 2>&1 && \
+           test -f ".baby-skink/test/$ex.hex"; then
+            ok "uno $ex example cross-compiles warning-free"
+        else
+            bad "uno $ex example cross-compiles warning-free"
+            cat ".baby-skink/test/$ex-build.log" >&2 || true
+        fi
+    done
+
+    # The interrupts fixture must link both INT line ISRs on the Uno
+    # (__vector_1/__vector_2 = INT0/INT1); without them no edge would ever
+    # be captured even though the driver compiled.
+    if ./baby-skink --board uno -o .baby-skink/test/interrupts-uno tests/language/interrupts_all.skink >.baby-skink/test/interrupts-uno-build.log 2>&1 && \
+       test -f .baby-skink/test/interrupts-uno.hex && \
+       avr-objdump -d .baby-skink/test/interrupts-uno 2>/dev/null | grep '__vector_1>' >/dev/null && \
+       avr-objdump -d .baby-skink/test/interrupts-uno 2>/dev/null | grep '__vector_2>' >/dev/null; then
+        ok "uno interrupt fixture builds with INT0/INT1 ISRs linked"
+    else
+        bad "uno interrupt fixture builds with INT0/INT1 ISRs linked"
+        cat .baby-skink/test/interrupts-uno-build.log >&2 || true
+    fi
+    if ./baby-skink --board mega2560 -o .baby-skink/test/interrupts-mega tests/language/interrupts_all.skink >.baby-skink/test/interrupts-mega-build.log 2>&1 && \
+       test -f .baby-skink/test/interrupts-mega.hex; then
+        ok "mega2560 interrupt fixture cross-compiles warning-free"
+    else
+        bad "mega2560 interrupt fixture cross-compiles warning-free"
+        cat .baby-skink/test/interrupts-mega-build.log >&2 || true
+    fi
+
+    # The combined fixture pulls every peripheral driver into one image on
+    # both AVR MCUs, catching register-name divergences between the 328P
+    # and 2560 compilation paths.
+    for board in uno mega2560; do
+        if ./baby-skink --board "$board" -o ".baby-skink/test/peripherals-$board" tests/language/peripherals_all.skink >".baby-skink/test/peripherals-$board-build.log" 2>&1 && \
+           test -f ".baby-skink/test/peripherals-$board.hex"; then
+            ok "$board all-peripheral fixture cross-compiles warning-free"
+        else
+            bad "$board all-peripheral fixture cross-compiles warning-free"
+            cat ".baby-skink/test/peripherals-$board-build.log" >&2 || true
+        fi
+    done
+
+    # The ADC/TWI/SPI drivers must actually be linked into the image —
+    # these symbols only exist when the driver translation units are in
+    # the board's runtime source list.
+    # grep must consume the entire nm output here (no -q): with -q it
+    # exits on the first match, nm dies with SIGPIPE mid-write, and
+    # pipefail turns that race into a spurious failure.
+    if avr-nm .baby-skink/test/peripherals-uno 2>/dev/null | grep 'skink_adc_read' >/dev/null && \
+       avr-nm .baby-skink/test/peripherals-uno 2>/dev/null | grep 'skink_i2c_start' >/dev/null && \
+       avr-nm .baby-skink/test/peripherals-uno 2>/dev/null | grep 'skink_spi_transfer' >/dev/null && \
+       avr-nm .baby-skink/test/peripherals-uno 2>/dev/null | grep 'skink_pwm_write' >/dev/null; then
+        ok "ADC/I2C/SPI/PWM drivers are linked into the uno runtime image"
+    else
+        bad "ADC/I2C/SPI/PWM drivers are linked into the uno runtime image"
     fi
 else
     if ./baby-skink --board uno -o .baby-skink/test/blink examples/uno/blink.skink >.baby-skink/test/uno-missing.log 2>&1; then

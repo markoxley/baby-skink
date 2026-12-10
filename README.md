@@ -67,7 +67,7 @@ AVR builds produce the ELF at the output path, the generated C beside it
 (`<out>.c`), and the flashable Intel HEX at `<out>.hex`.
 
 For the AVR toolchain install commands, the full command-line reference, the
-MCU library API, and GPIO/UART/timing/memory/flashing guidance, read the
+MCU library API (GPIO, UART, timing, ADC, PWM, I2C, SPI), and memory/flashing guidance, read the
 **[user guide](docs/user-guide.md)**.
 
 ## Supported boards
@@ -93,15 +93,22 @@ Bare names like `uno` are accepted when unambiguous. See
 - cross-module programs with collision-free symbol lowering;
 - control flow: `if`/`for`/`while`/`until`/`switch` with correct Skink
   break/continue semantics;
-- `mcu/gpio` (with compile-time literal pin validation), `mcu/uart`
-  (interrupt-driven RX), `mcu/timer` (`millis`/`micros`/delays), console
-  printing, integer formatting, string length/concatenation/substrings;
+- the `mcu/*` hardware library, all validated at compile time against board
+  metadata: `mcu/gpio` (literal pin validation), `mcu/uart`
+  (interrupt-driven RX), `mcu/timer` (`millis`/`micros`/delays), `mcu/adc`
+  (10-bit analog input, literal channel validation), `mcu/pwm`
+  (Arduino-compatible `analogWrite`, literal pin validation), `mcu/i2c`
+  (TWI master), `mcu/spi` (SPI master), `mcu/irq` (interrupt capture —
+  edge counting, edge timestamps, 4x quadrature decoding — through a
+  polling API with no user code in interrupt context);
+- console printing, integer formatting, string
+  length/concatenation/substrings;
 - strict C99 output, warning-free under `-Wall -Wextra -Werror` with avr-gcc.
 
 Not yet: arrays/slices, maps/sets, generics, closures, `match`, `defer`,
-threading, and peripherals beyond GPIO/UART/timing. All of these are
-compile-time errors today — see the conservative feature matrix in
-`docs/language-support.md` before writing firmware against them.
+and threading. All of these are compile-time errors today — see the
+conservative feature matrix in `docs/language-support.md` before writing
+firmware against them.
 
 ## Documentation
 
@@ -125,8 +132,8 @@ make test        # full unit, runtime, integration, and AVR harness
 
 Current state of the test suite:
 
-- **116 compiler unit tests**, all passing;
-- **137 end-to-end harness checks**, all passing — including real
+- **123 compiler unit tests**, all passing;
+- **160 end-to-end harness checks**, all passing — including real
   cross-compiles of the Uno and Mega2560 blink/serial examples plus ELF/HEX
   artifact inspection when avr-gcc is installed (skipped cleanly otherwise);
 - **533 runtime C ABI checks**, all passing;

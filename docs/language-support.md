@@ -95,6 +95,38 @@ The emitter maps a small no-std surface directly to the runtime ABI:
 `io.PrintErrorLine` currently shares the board console with normal output;
 on microcontrollers there is not yet a separate stderr stream.
 
+### Peripheral modules
+
+The `mcu/*` library overlay modules are ordinary Skink code calling `extern`
+runtime hooks, so they are supported wherever the board metadata advertises
+the peripheral — and compile-time errors everywhere else:
+
+- `mcu/gpio`: digital I/O with Arduino logical pin numbering. Literal pins
+  are validated against the board's `gpio_count` at compile time.
+- `mcu/uart`: UART0 serial — polled TX, interrupt-driven RX ring,
+  non-blocking `ReadByte` returning `-1` when empty.
+- `mcu/timer`: busy-wait delays and interrupt-driven `Millis`/`Micros`
+  timestamps (16 MHz and 8 MHz clocks only).
+- `mcu/adc`: blocking 10-bit single-ended conversions referenced to AVcc.
+  Literal channels are validated against the board's `adc_channels` at
+  compile time.
+- `mcu/pwm`: Arduino-compatible `analogWrite` semantics (duty 0..255) on the
+  board's PWM-capable pins. Literal pins are validated against the board's
+  `pwm_pins` table at compile time.
+- `mcu/i2c`: blocking TWI master with byte primitives — `Start`/`WriteByte`/
+  `ReadByte`/`Stop` — covering arbitrary bus transactions.
+- `mcu/spi`: blocking SPI master with full-duplex byte transfers; chip
+  select is managed by the application through `mcu/gpio`.
+- `mcu/irq`: external-interrupt capture through a polling API — edge
+  counting, microsecond edge timestamps, and full 4x quadrature decoding.
+  No user code runs in interrupt context; ISRs only record state. Literal
+  pins are validated against the board's `external_interrupts` table at
+  compile time, and identical literal quadrature pin pairs are rejected.
+
+Buffer-oriented APIs (transferring whole strings or slices in one call) are
+deliberately absent until arrays/slices land; byte-oriented loops express
+the same transactions today.
+
 ### Multi-return and error-propagation limits
 
 Structural multi-return values are emitted as C99 aggregate structs. Multiple

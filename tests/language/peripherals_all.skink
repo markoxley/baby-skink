@@ -1,0 +1,47 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/peripherals_all.skink
+// Purpose: AVR-only positive fixture: exercises every mcu peripheral module (gpio, uart, timer, adc, pwm, i2c, spi) so the harness can verify warning-free cross-compilation of the complete driver set.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Positive fixture: uses every peripheral module so cross-compilation
+// exercises all runtime drivers at once. AVR-only: the host target
+// rejects peripheral imports.
+module main
+
+import "mcu/adc"
+import "mcu/gpio"
+import "mcu/i2c"
+import "mcu/pwm"
+import "mcu/spi"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+// main touches each peripheral once. Nothing here requires attached
+// hardware to compile; the point is coverage of the driver set.
+fn main() {
+    uart.Init(9600)
+    adc.Init()
+    i2c.Init()
+    spi.Init()
+    gpio.Mode(13, gpio.PIN_OUTPUT)
+    pwm.Write(9, 128)
+    v := adc.Read(0)
+    io.PrintLine(io.Itoa(v))
+    if i2c.Start(0x50, i2c.WRITE) == 0 {
+        i2c.WriteByte(0)
+        i2c.Stop()
+    }
+    b := spi.Transfer(0)
+    io.PrintLine(io.Itoa(b))
+    timer.DelayMs(1)
+}

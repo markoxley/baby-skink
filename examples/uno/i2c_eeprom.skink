@@ -1,0 +1,45 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    examples/uno/i2c_eeprom.skink
+// Purpose: Example: write then read back one byte of a 24xx-series I2C EEPROM using mcu/i2c byte primitives.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Example: write one byte to address 0 of a 24xx-series I2C EEPROM
+// (7-bit bus address 0x50) and read it back, printing it over UART.
+// Demonstrates the byte-oriented I2C transaction structure.
+module main
+
+import "mcu/i2c"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+// main performs the write-then-read sequence once at boot. The EEPROM
+// needs a few milliseconds to complete its internal write cycle before
+// it answers again, hence the delay between the two transactions.
+fn main() {
+    uart.Init(9600)
+    i2c.Init()
+    if i2c.Start(0x50, i2c.WRITE) == 0 {
+        i2c.WriteByte(0)
+        i2c.WriteByte(42)
+        i2c.Stop()
+    }
+    timer.DelayMs(10)
+    if i2c.Start(0x50, i2c.WRITE) == 0 {
+        i2c.WriteByte(0)
+        if i2c.Start(0x50, i2c.READ) == 0 {
+            v := i2c.ReadByte(false)
+            i2c.Stop()
+            io.PrintLine(io.Itoa(v))
+        }
+    }
+}

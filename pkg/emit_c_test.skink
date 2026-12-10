@@ -1658,6 +1658,11 @@ fn unoTarget() -> emit_c.Target {
     t.noStd = true
     t.gpioCount = 20
     t.uartCount = 1
+    t.adcChannels = 6
+    t.spiCount = 1
+    t.i2cCount = 1
+    t.pwmPins = []int{3, 5, 6, 9, 10, 11}
+    t.irqPins = []int{2, 3}
     return t
 }
 
@@ -1959,6 +1964,11 @@ fn mcuTarget() -> emit_c.Target {
     t.progmem = true
     t.gpioCount = 20
     t.uartCount = 1
+    t.adcChannels = 6
+    t.spiCount = 1
+    t.i2cCount = 1
+    t.pwmPins = []int{3, 5, 6, 9, 10, 11}
+    t.irqPins = []int{2, 3}
     return t
 }
 
@@ -1993,6 +2003,16 @@ pub fn TestEmitPeripheralDiagnostics() {
     expectEmitterFailure(badGPIO, "import \"mcu/gpio\" is not supported on board")
     badUART := babyRoot() + "/tests/compilefail/host_uart.skink"
     expectEmitterFailure(badUART, "import \"mcu/uart\" is not supported on board")
+    badADC := babyRoot() + "/tests/compilefail/host_adc.skink"
+    expectEmitterFailure(badADC, "import \"mcu/adc\" is not supported on board")
+    badI2C := babyRoot() + "/tests/compilefail/host_i2c.skink"
+    expectEmitterFailure(badI2C, "import \"mcu/i2c\" is not supported on board")
+    badSPI := babyRoot() + "/tests/compilefail/host_spi.skink"
+    expectEmitterFailure(badSPI, "import \"mcu/spi\" is not supported on board")
+    badPWM := babyRoot() + "/tests/compilefail/host_pwm.skink"
+    expectEmitterFailure(badPWM, "import \"mcu/pwm\" is not supported on board")
+    badIRQ := babyRoot() + "/tests/compilefail/host_irq.skink"
+    expectEmitterFailure(badIRQ, "import \"mcu/irq\" is not supported on board")
 
     badPin := babyRoot() + "/tests/compilefail/uno_bad_pin.skink"
     prog := loadOrFail(badPin)
@@ -2029,4 +2049,241 @@ pub fn TestEmitPrintFloatDiagnostic() {
     testing.AssertTrue(errsContain(errs, "print/println argument type 'float' is not supported by the runtime"), "float print diagnostic names the unsupported type")
     testing.AssertEqualString("", c, "unsupported float print suppresses C output")
     fs.Remove(entry)
+}
+
+// TestEmitPeripheralModuleEmission verifies that valid ADC, PWM, I2C and
+// SPI use lowers to the runtime hooks when board metadata advertises the
+// peripherals — the modules are ordinary overlay code calling extern
+// hooks, so emission must be clean end to end.
+pub fn TestEmitPeripheralModuleEmission() {
+    entry := babyRoot() + "/tests/language/peripherals_all.skink"
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", mcuTarget())
+    testing.AssertEqualInt(0, len(errs), "all-peripheral fixture emits for MCU target")
+    testing.AssertContains(c, "skink_adc_init", "ADC init hook is emitted")
+    testing.AssertContains(c, "skink_adc_read", "ADC read hook is emitted")
+    testing.AssertContains(c, "skink_pwm_write", "PWM write hook is emitted")
+    testing.AssertContains(c, "skink_i2c_start", "I2C start hook is emitted")
+    testing.AssertContains(c, "skink_i2c_write_byte", "I2C write hook is emitted")
+    testing.AssertContains(c, "skink_i2c_stop", "I2C stop hook is emitted")
+    testing.AssertContains(c, "skink_spi_transfer", "SPI transfer hook is emitted")
+}
+
+// TestEmitADCPWMValidation verifies compile-time validation of literal ADC
+// channels and PWM pins against board metadata, in both directions: invalid
+// literals are diagnosed and suppress output, valid literals are accepted.
+pub fn TestEmitADCPWMValidation() {
+    badChannel := babyRoot() + "/tests/compilefail/uno_bad_adc_channel.skink"
+    prog := loadOrFail(badChannel)
+    c, errs := emit_c.EmitProgram(prog, "main", mcuTarget())
+    testing.AssertTrue(errsContain(errs, "ADC channel 6 is outside board"), "out-of-range ADC channel diagnostic names channel and range")
+    testing.AssertEqualString("", c, "invalid ADC channel suppresses C output")
+
+    badPin := babyRoot() + "/tests/compilefail/uno_bad_pwm_pin.skink"
+    prog2 := loadOrFail(badPin)
+    c2, errs2 := emit_c.EmitProgram(prog2, "main", mcuTarget())
+    testing.AssertTrue(errsContain(errs2, "pin 4 is not PWM-capable"), "non-PWM pin diagnostic names the pin")
+    testing.AssertTrue(errsContain(errs2, "3, 5, 6, 9, 10, 11"), "non-PWM pin diagnostic lists valid pins")
+    testing.AssertEqualString("", c2, "invalid PWM pin suppresses C output")
+
+    src := "module main\n\nimport \"mcu/adc\"\nimport \"mcu/pwm\"\n\nfn main() -> int {\n    pwm.Write(3, 128)\n    pwm.Stop(3)\n    return adc.Read(5)\n}\n"
+    entry := writeFixture("adc_pwm_valid.skink", src)
+    prog3 := loadOrFail(entry)
+    _, errs3 := emit_c.EmitProgram(prog3, "main", mcuTarget())
+    testing.AssertEqualInt(0, len(errs3), "in-range ADC channel and PWM pin are accepted")
+    fs.Remove(entry)
+}
+
+// TestEmitDiscardStatement verifies that a discarded non-void call result
+// lowers to an explicit void cast rather than a bare value statement,
+// which strict C compilers reject under -Wunused-value.
+pub fn TestEmitDiscardStatement() {
+    src := "module main\n\nimport \"mcu/uart\"\n\nfn main() -> int {\n    uart.ReadByte()\n    return 0\n}\n"
+    entry := writeFixture("discard_result.skink", src)
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", mcuTarget())
+    testing.AssertEqualInt(0, len(errs), "discarded-result fixture emits without diagnostics")
+    testing.AssertContains(c, "(void)(", "discarded non-void result is explicitly void-cast")
+    fs.Remove(entry)
+
+    // Pure non-call statements are pathological but checker-legal; they
+    // must also be void-cast because strict C compilers reject them under
+    // -Wunused-value. Direct unhoisted calls keep their clean spelling.
+    pure := "module main\n\nfn main() -> int {\n    5 - 3\n    noop()\n    return 0\n}\nfn noop() {\n}\n"
+    entry2 := writeFixture("pure_stmt.skink", pure)
+    prog2 := loadOrFail(entry2)
+    c2, errs2 := emit_c.EmitProgram(prog2, "main", mcuTarget())
+    testing.AssertEqualInt(0, len(errs2), "pure-statement fixture emits without diagnostics")
+    testing.AssertContains(c2, "(void)((5 - 3));", "pure infix statement is explicitly void-cast")
+    testing.AssertContains(c2, "noop();", "direct void call keeps its uncast spelling")
+    fs.Remove(entry2)
+}
+
+// TestInternalPeripheralValidation covers the literal-extraction and PWM
+// pin-table helpers directly, including the non-literal pass-throughs that
+// checker-valid programs produce for computed values.
+pub fn TestInternalPeripheralValidation() {
+    _, _, cg := newInternalTestCG()
+    cg.currentFile = "internal.skink"
+    cg.exprCtx = ""
+    cg.target.adcChannels = 6
+    cg.target.pwmPins = []int{3, 5, 6, 9, 10, 11}
+
+    // literalInt handles plain and negated literals and rejects everything
+    // else without guessing.
+    posLit := ast.Expr{kind: ast.EX_INT, line: 50, col: 3}
+    posLit.intVal = 7
+    v, ok := emit_c.literalInt(posLit)
+    testing.AssertTrue(ok, "plain int literal extracted")
+    testing.AssertEqualInt(7, v, "plain int literal value")
+    mag := ast.Expr{kind: ast.EX_INT, line: 50, col: 4}
+    mag.intVal = 3
+    negLit := ast.Expr{kind: ast.EX_PREFIX, line: 50, col: 3}
+    negLit.prefixOp = "-"
+    negLit.prefixRight = []ast.Expr{mag}
+    nv, nok := emit_c.literalInt(negLit)
+    testing.AssertTrue(nok, "negated int literal extracted")
+    testing.AssertEqualInt(-3, nv, "negated int literal value")
+    ident := ast.Expr{kind: ast.EX_IDENT, line: 50, col: 3}
+    ident.ident = "ch"
+    _, iok := emit_c.literalInt(ident)
+    testing.AssertTrue(!iok, "non-literal is not extracted")
+
+    // ADC validation diagnoses out-of-range literals and ignores
+    // non-literals; PWM validation uses the pin table rather than a range.
+    adcBad := ast.Expr{kind: ast.EX_CALL, line: 51, col: 1}
+    adcBad.callArgs = []ast.Expr{posLit}
+    emit_c.validateAdcCall(&cg, adcBad)
+    testing.AssertTrue(errsContain(cg.errors, "ADC channel 7 is outside board"), "out-of-range ADC channel diagnosed")
+    adcNonLit := ast.Expr{kind: ast.EX_CALL, line: 52, col: 1}
+    adcNonLit.callArgs = []ast.Expr{ident}
+    before := len(cg.errors)
+    emit_c.validateAdcCall(&cg, adcNonLit)
+    testing.AssertEqualInt(before, len(cg.errors), "non-literal ADC channel passes validation silently")
+
+    pwmBadPin := ast.Expr{kind: ast.EX_INT, line: 53, col: 3}
+    pwmBadPin.intVal = 4
+    pwmBad := ast.Expr{kind: ast.EX_CALL, line: 53, col: 1}
+    pwmBad.callArgs = []ast.Expr{pwmBadPin}
+    emit_c.validatePwmCall(&cg, pwmBad)
+    testing.AssertTrue(errsContain(cg.errors, "pin 4 is not PWM-capable"), "non-PWM literal pin diagnosed")
+    pwmGoodPin := ast.Expr{kind: ast.EX_INT, line: 54, col: 3}
+    pwmGoodPin.intVal = 5
+    pwmGood := ast.Expr{kind: ast.EX_CALL, line: 54, col: 1}
+    pwmGood.callArgs = []ast.Expr{pwmGoodPin}
+    before = len(cg.errors)
+    emit_c.validatePwmCall(&cg, pwmGood)
+    testing.AssertEqualInt(before, len(cg.errors), "PWM-capable literal pin is accepted")
+
+    pwmNonLit := ast.Expr{kind: ast.EX_CALL, line: 55, col: 1}
+    pwmNonLit.callArgs = []ast.Expr{ident}
+    emit_c.validatePwmCall(&cg, pwmNonLit)
+    testing.AssertEqualInt(before, len(cg.errors), "non-literal PWM pin passes validation silently")
+
+    testing.AssertTrue(emit_c.pwmPinListed(&cg, 11), "pin table lookup hits a listed pin")
+    testing.AssertTrue(!emit_c.pwmPinListed(&cg, 12), "pin table lookup misses an unlisted pin")
+    testing.AssertEqualString("3, 5, 6, 9, 10, 11", emit_c.pwmPinListText(&cg), "pin table formats for diagnostics")
+
+    // isInertExprText recognizes bare identifiers and literals but not
+    // calls or operator text.
+    testing.AssertTrue(emit_c.isInertExprText("_skink_tmp_20"), "bare temp name is inert")
+    testing.AssertTrue(emit_c.isInertExprText("42"), "bare numeric literal is inert")
+    testing.AssertTrue(!emit_c.isInertExprText("skink_uart_read_byte()"), "call text is not inert")
+    testing.AssertTrue(!emit_c.isInertExprText("x = 1"), "assignment text is not inert")
+    testing.AssertTrue(!emit_c.isInertExprText(""), "empty text is not inert")
+}
+
+// TestEmitIrqValidation verifies compile-time validation of interrupt pin
+// arguments against the board's external-interrupt table, including the
+// distinct-pins requirement of quadrature attachment.
+pub fn TestEmitIrqValidation() {
+    badPin := babyRoot() + "/tests/compilefail/uno_bad_irq_pin.skink"
+    prog := loadOrFail(badPin)
+    c, errs := emit_c.EmitProgram(prog, "main", mcuTarget())
+    testing.AssertTrue(errsContain(errs, "pin 4 has no external interrupt"), "non-interrupt pin diagnostic names the pin")
+    testing.AssertTrue(errsContain(errs, "interrupt pins: 2, 3"), "non-interrupt pin diagnostic lists valid pins")
+    testing.AssertEqualString("", c, "invalid interrupt pin suppresses C output")
+
+    samePin := babyRoot() + "/tests/compilefail/uno_same_quad_pins.skink"
+    prog2 := loadOrFail(samePin)
+    c2, errs2 := emit_c.EmitProgram(prog2, "main", mcuTarget())
+    testing.AssertTrue(errsContain(errs2, "quadrature channels must be two distinct pins"), "identical quadrature pins diagnosed")
+    testing.AssertEqualString("", c2, "identical quadrature pins suppress C output")
+
+    src := "module main\n\nimport \"mcu/irq\"\n\nfn main() -> int {\n    irq.AttachQuadrature(2, 3)\n    irq.Detach(2)\n    irq.Attach(3, irq.EDGE_FALLING)\n    return 0\n}\n"
+    entry := writeFixture("irq_valid.skink", src)
+    prog3 := loadOrFail(entry)
+    _, errs3 := emit_c.EmitProgram(prog3, "main", mcuTarget())
+    testing.AssertEqualInt(0, len(errs3), "valid interrupt pins are accepted")
+    fs.Remove(entry)
+}
+
+// TestEmitIrqModuleEmission verifies that valid irq module use lowers to
+// the runtime capture hooks.
+pub fn TestEmitIrqModuleEmission() {
+    entry := babyRoot() + "/tests/language/interrupts_all.skink"
+    prog := loadOrFail(entry)
+    c, errs := emit_c.EmitProgram(prog, "main", mcuTarget())
+    testing.AssertEqualInt(0, len(errs), "interrupt fixture emits for MCU target")
+    testing.AssertContains(c, "skink_irq_attach_quadrature", "quadrature attach hook is emitted")
+    testing.AssertContains(c, "skink_irq_position", "position hook is emitted")
+    testing.AssertContains(c, "skink_irq_count", "count hook is emitted")
+    testing.AssertContains(c, "skink_irq_last_micros", "timestamp hook is emitted")
+    testing.AssertContains(c, "skink_irq_detach", "detach hook is emitted")
+    testing.AssertContains(c, "skink_irq_attach(", "plain attach hook is emitted")
+}
+
+// TestInternalIrqValidation covers the irq pin-table helpers directly,
+// including the non-literal pass-throughs produced for computed pins.
+pub fn TestInternalIrqValidation() {
+    _, _, cg := newInternalTestCG()
+    cg.currentFile = "internal.skink"
+    cg.exprCtx = ""
+    cg.target.irqPins = []int{2, 3}
+
+    testing.AssertTrue(emit_c.irqPinListed(&cg, 2), "pin table lookup hits a listed pin")
+    testing.AssertTrue(!emit_c.irqPinListed(&cg, 4), "pin table lookup misses an unlisted pin")
+    testing.AssertEqualString("2, 3", emit_c.irqPinListText(&cg), "pin table formats for diagnostics")
+
+    badPin := ast.Expr{kind: ast.EX_INT, line: 60, col: 3}
+    badPin.intVal = 7
+    badCall := ast.Expr{kind: ast.EX_CALL, line: 60, col: 1}
+    badCall.callArgs = []ast.Expr{badPin}
+    emit_c.validateIrqPin(&cg, badCall, 0)
+    testing.AssertTrue(errsContain(cg.errors, "pin 7 has no external interrupt"), "non-interrupt literal pin diagnosed")
+
+    ident := ast.Expr{kind: ast.EX_IDENT, line: 61, col: 3}
+    ident.ident = "pin"
+    nonLit := ast.Expr{kind: ast.EX_CALL, line: 61, col: 1}
+    nonLit.callArgs = []ast.Expr{ident}
+    before := len(cg.errors)
+    emit_c.validateIrqPin(&cg, nonLit, 0)
+    testing.AssertEqualInt(before, len(cg.errors), "non-literal irq pin passes validation silently")
+
+    // missing argument index is tolerated defensively
+    emptyCall := ast.Expr{kind: ast.EX_CALL, line: 62, col: 1}
+    emit_c.validateIrqPin(&cg, emptyCall, 0)
+    testing.AssertEqualInt(before, len(cg.errors), "missing arguments are tolerated defensively")
+
+    // quadrature validation covers both arguments and the distinct-pins rule
+    two := ast.Expr{kind: ast.EX_INT, line: 63, col: 3}
+    two.intVal = 2
+    quadSame := ast.Expr{kind: ast.EX_CALL, line: 63, col: 1}
+    quadSame.callArgs = []ast.Expr{two, two}
+    emit_c.validateIrqCall(&cg, quadSame, "irq.AttachQuadrature")
+    testing.AssertTrue(errsContain(cg.errors, "quadrature channels must be two distinct pins"), "identical quadrature literals diagnosed")
+
+    three := ast.Expr{kind: ast.EX_INT, line: 64, col: 3}
+    three.intVal = 3
+    before = len(cg.errors)
+    quadGood := ast.Expr{kind: ast.EX_CALL, line: 64, col: 1}
+    quadGood.callArgs = []ast.Expr{two, three}
+    emit_c.validateIrqCall(&cg, quadGood, "irq.AttachQuadrature")
+    testing.AssertEqualInt(before, len(cg.errors), "distinct valid quadrature pins are accepted")
+
+    before = len(cg.errors)
+    attachCall := ast.Expr{kind: ast.EX_CALL, line: 65, col: 1}
+    attachCall.callArgs = []ast.Expr{two}
+    emit_c.validateIrqCall(&cg, attachCall, "irq.Attach")
+    testing.AssertEqualInt(before, len(cg.errors), "valid attach pin is accepted")
 }

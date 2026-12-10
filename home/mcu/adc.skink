@@ -1,0 +1,40 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    home/mcu/adc.skink
+// Purpose: mcu/adc — analog-to-digital conversion for baby-skink MCU
+//          targets.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// mcu/adc — analog input for baby-skink MCU targets.
+//
+// Channels are numbered by the MCU's ADC mux channel, which on
+// Arduino-family boards corresponds to the analog inputs in order:
+// channel 0 is A0, channel 1 is A1, and so on. Literal channel numbers
+// are validated against the board's channel count at compile time.
+module adc
+
+// skink_adc_init is the runtime hook enabling the ADC hardware.
+extern fn skink_adc_init()
+// skink_adc_read is the runtime hook performing one conversion.
+extern fn skink_adc_read(channel: int) -> int
+
+// Init enables the ADC explicitly. Initialization is automatic on the
+// first Read, so calling Init is only needed to perform the (slower)
+// first conversion ahead of time.
+pub fn Init() {
+    skink_adc_init()
+}
+
+// Read performs one blocking single-ended conversion and returns the
+// 10-bit result, 0..1023, relative to the board's AVcc reference.
+pub fn Read(channel: int) -> int {
+    return skink_adc_read(channel)
+}

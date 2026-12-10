@@ -6,7 +6,8 @@ portable core:
 ```text
 runtime/include/skink_rt.h   C ABI contract used by generated code
 runtime/core/                portable strings, printing, panic, RC allocation
-runtime/arch/avr/            AVR GPIO, UART, timing, platform memory/halt
+runtime/arch/avr/            AVR GPIO, UART, timing, ADC, PWM, I2C, SPI,
+                           external interrupts, platform memory/halt
 runtime/board/               per-board initialization for Uno/Nano/Mega2560
 ```
 
@@ -88,8 +89,46 @@ host-test leak oracle used by the regression harness.
   ATmega328P and ATmega2560.
 - UART0 uses polled TX and an interrupt-driven static RX ring. Newline output
   is transmitted as CR/LF.
-- Timing uses timer0 with prescaler 64. Supported exact clocks are currently
-  16 MHz and 8 MHz; other clocks fail at compile time.
+- Timing uses timer0 with prescaler 64 in fast PWM mode — the overflow period
+  is identical to normal mode, so the time base is undisturbed while the
+  OC0A/OC0B compare outputs remain available for PWM, matching the Arduino
+  core's arrangement. Supported exact clocks are currently 16 MHz and 8 MHz;
+  other clocks fail at compile time.
+- ADC performs blocking single-ended 10-bit conversions referenced to AVcc.
+  Initialization is lazy on first read so firmware that never samples pays
+  nothing; the /128 prescaler keeps the ADC clock inside the accuracy range
+  at both supported CPU speeds. On the ATmega2560 channels 8-15 are selected
+  through the MUX5 bit in ADCSRB.
+- PWM implements Arduino analogWrite semantics (duty 0..255, where 0 is a
+  constant LOW and 255 a constant HIGH) using per-MCU pin tables mapping
+  logical pins to (timer, channel) pairs. Timer0 stays owned by the time
+  base; other timers are configured lazily on first use in 8-bit
+  phase-correct mode with prescaler 64 (~490 Hz at 16 MHz), matching Arduino
+  frequencies. Duty values outside the range clamp rather than wrap, and
+  non-PWM pins are ignored rather than corrupting unrelated timer registers.
+- I2C (TWI) is a blocking polled master with byte primitives. Hardware
+  status codes are checked after every bus step and surfaced as negative
+  int results; a failed START releases the bus with STOP before reporting,
+  so the bus is never silently left in an undefined state. Both supported
+  MCUs share the same TWI register interface, so one implementation serves
+  both.
+- SPI is a blocking master at clock/4 in the requested clock mode. The
+  hardware SS pin is configured as an output at init — an AVR master
+  silently drops out of master mode if SS is low while configured as an
+  input — but slave selection itself is deliberately left to the
+  application through the GPIO driver, because many devices need CS held
+  across several transfers.
+- External interrupts use the INTn lines (INT0/INT1 on the 328P; INT0-5
+  exposed on the Mega) under a strict capture-only design: no user code
+  runs in interrupt context. The ISRs increment per-line edge counters,
+  record microsecond timestamps through the ISR-safe `skink_micros`, and
+  decode quadrature transitions through a 16-entry state table — all a few
+  dozen cycles. Shared multi-byte state is volatile and read under
+  save-SREG/cli/restore critical sections, correct even when the caller
+  itself runs with interrupts disabled. Quadrature pairs share exactly one
+  decode state and position counter on the lower-numbered pin's line, so
+  both channel ISRs advance a single consistent decode; `position` accepts
+  either pin of the pair and resolves the accumulation line itself.
 - Allocation failure and malformed internal RC operations panic and halt the
   CPU rather than continuing with corrupt state.
 

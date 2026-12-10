@@ -1,0 +1,33 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    examples/uno/analog_read.skink
+// Purpose: Example: read ADC channel 0 (A0) in a loop and report the 10-bit conversion over UART.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Example: periodically sample analog input A0 and print the raw
+// 10-bit conversion (0..1023) to the serial console.
+module main
+
+import "mcu/adc"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+// main initializes the serial console, then samples channel 0 (pin A0)
+// once per second forever.
+fn main() {
+    uart.Init(9600)
+    adc.Init()
+    for {
+        io.PrintLine(io.Itoa(adc.Read(0)))
+        timer.DelayMs(1000)
+    }
+}

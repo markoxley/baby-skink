@@ -110,6 +110,13 @@ PASS emit_c_test.TestEmitMCUPeripherals
 PASS emit_c_test.TestEmitPeripheralDiagnostics
 PASS emit_c_test.TestEmitPrintShapes
 PASS emit_c_test.TestEmitPrintFloatDiagnostic
+PASS emit_c_test.TestEmitPeripheralModuleEmission
+PASS emit_c_test.TestEmitADCPWMValidation
+PASS emit_c_test.TestEmitDiscardStatement
+PASS emit_c_test.TestInternalPeripheralValidation
+PASS emit_c_test.TestEmitIrqValidation
+PASS emit_c_test.TestEmitIrqModuleEmission
+PASS emit_c_test.TestInternalIrqValidation
 PASS frontend_test.TestLoadValidLanguageFixture
 PASS frontend_test.TestLoadValidTemporaryFixture
 PASS frontend_test.TestLoadMissingEntry

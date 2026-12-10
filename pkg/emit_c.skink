@@ -43,6 +43,11 @@ pub struct Target {
     entry:    string
     gpioCount: int
     uartCount: int
+    adcChannels: int
+    spiCount: int
+    i2cCount: int
+    pwmPins: []int
+    irqPins: []int
 }
 
 // ownedVar is one local variable or hoisted temporary that owns a reference
@@ -1017,6 +1022,21 @@ fn scanImport(cg: *CG, s: ast.Stmt) {
     if str.Equal(imp, "mcu/uart") && cg.target.uartCount <= 0 {
         stmtError(cg, s, "import \"mcu/uart\" is not supported on board '" + cg.target.name + "' (no UART peripheral metadata)")
     }
+    if str.Equal(imp, "mcu/adc") && cg.target.adcChannels <= 0 {
+        stmtError(cg, s, "import \"mcu/adc\" is not supported on board '" + cg.target.name + "' (no ADC peripheral metadata)")
+    }
+    if str.Equal(imp, "mcu/i2c") && cg.target.i2cCount <= 0 {
+        stmtError(cg, s, "import \"mcu/i2c\" is not supported on board '" + cg.target.name + "' (no I2C peripheral metadata)")
+    }
+    if str.Equal(imp, "mcu/spi") && cg.target.spiCount <= 0 {
+        stmtError(cg, s, "import \"mcu/spi\" is not supported on board '" + cg.target.name + "' (no SPI peripheral metadata)")
+    }
+    if str.Equal(imp, "mcu/pwm") && len(cg.target.pwmPins) == 0 {
+        stmtError(cg, s, "import \"mcu/pwm\" is not supported on board '" + cg.target.name + "' (no PWM peripheral metadata)")
+    }
+    if str.Equal(imp, "mcu/irq") && len(cg.target.irqPins) == 0 {
+        stmtError(cg, s, "import \"mcu/irq\" is not supported on board '" + cg.target.name + "' (no external interrupt metadata)")
+    }
 }
 
 // rewriteAlias replaces the first dotted segment of a name with the real
@@ -1378,34 +1398,149 @@ fn emitPrintCall(cg: *CG, e: ast.Expr, newline: bool) -> string {
     return "(" + pieces + ")"
 }
 
+// literalInt extracts the value of an integer-literal expression,
+// including a negated literal. The boolean result reports whether the
+// expression was such a literal; anything more complex cannot be
+// validated at compile time and remains runtime-checked — the pass must
+// not guess values.
+fn literalInt(e: ast.Expr) -> (int, bool) {
+    if e.kind == ast.EX_INT {
+        return e.intVal, true
+    }
+    if e.kind == ast.EX_PREFIX && len(e.prefixRight) == 1 &&
+        e.prefixRight[0].kind == ast.EX_INT && str.Equal(e.prefixOp, "-") {
+        return -e.prefixRight[0].intVal, true
+    }
+    return 0, false
+}
+
 // validateGpioCall rejects literal pin numbers that cannot exist on the
-// selected board. Non-literal pin expressions remain runtime-checked; the
-// compile-time pass must not guess values.
+// selected board.
 fn validateGpioCall(cg: *CG, e: ast.Expr) {
     if len(e.callArgs) == 0 || cg.target.gpioCount <= 0 {
         return
     }
-    a := e.callArgs[0]
-    pin := 0
-    isLit := false
-    neg := false
-    if a.kind == ast.EX_INT {
-        pin = a.intVal
-        isLit = true
-    } else if a.kind == ast.EX_PREFIX && len(a.prefixRight) == 1 && a.prefixRight[0].kind == ast.EX_INT {
-        pin = a.prefixRight[0].intVal
-        isLit = true
-        neg = str.Equal(a.prefixOp, "-")
-    }
+    pin, isLit := literalInt(e.callArgs[0])
     if !isLit {
         return
     }
-    if neg {
-        pin = -pin
-    }
     if pin < 0 || pin >= cg.target.gpioCount {
-        exprError(cg, a, "GPIO pin " + strconv.Itoa(pin) + " is outside board '" + cg.target.name + "' range 0.." + strconv.Itoa(cg.target.gpioCount - 1))
+        exprError(cg, e.callArgs[0], "GPIO pin " + strconv.Itoa(pin) + " is outside board '" + cg.target.name + "' range 0.." + strconv.Itoa(cg.target.gpioCount - 1))
     }
+}
+
+// validateAdcCall rejects literal ADC mux channels that the selected
+// board does not expose. Channels are 0-based: channel n is input An.
+fn validateAdcCall(cg: *CG, e: ast.Expr) {
+    if len(e.callArgs) == 0 || cg.target.adcChannels <= 0 {
+        return
+    }
+    ch, isLit := literalInt(e.callArgs[0])
+    if !isLit {
+        return
+    }
+    if ch < 0 || ch >= cg.target.adcChannels {
+        exprError(cg, e.callArgs[0], "ADC channel " + strconv.Itoa(ch) + " is outside board '" + cg.target.name + "' range 0.." + strconv.Itoa(cg.target.adcChannels - 1))
+    }
+}
+
+// pwmPinListed reports whether pin appears in the board's PWM pin table.
+fn pwmPinListed(cg: *CG, pin: int) -> bool {
+    for i := 0; i < len(cg.target.pwmPins); i = i + 1 {
+        if cg.target.pwmPins[i] == pin {
+            return true
+        }
+    }
+    return false
+}
+
+// pwmPinListText formats the board's PWM-capable pin table for error
+// messages, e.g. "3, 5, 6, 9, 10, 11".
+fn pwmPinListText(cg: *CG) -> string {
+    text := ""
+    for i := 0; i < len(cg.target.pwmPins); i = i + 1 {
+        if i > 0 {
+            text = text + ", "
+        }
+        text = text + strconv.Itoa(cg.target.pwmPins[i])
+    }
+    return text
+}
+
+// validatePwmCall rejects literal pins that are not PWM-capable on the
+// selected board. Unlike GPIO, PWM pins are a non-contiguous subset, so
+// validation is against the board profile's pin table rather than a
+// range.
+fn validatePwmCall(cg: *CG, e: ast.Expr) {
+    if len(e.callArgs) == 0 || len(cg.target.pwmPins) == 0 {
+        return
+    }
+    pin, isLit := literalInt(e.callArgs[0])
+    if !isLit {
+        return
+    }
+    if !pwmPinListed(cg, pin) {
+        exprError(cg, e.callArgs[0], "pin " + strconv.Itoa(pin) + " is not PWM-capable on board '" + cg.target.name + "' (PWM pins: " + pwmPinListText(cg) + ")")
+    }
+}
+
+// irqPinListed reports whether pin appears in the board's external
+// interrupt pin table.
+fn irqPinListed(cg: *CG, pin: int) -> bool {
+    for i := 0; i < len(cg.target.irqPins); i = i + 1 {
+        if cg.target.irqPins[i] == pin {
+            return true
+        }
+    }
+    return false
+}
+
+// irqPinListText formats the board's interrupt-capable pin table for
+// error messages, e.g. "2, 3".
+fn irqPinListText(cg: *CG) -> string {
+    text := ""
+    for i := 0; i < len(cg.target.irqPins); i = i + 1 {
+        if i > 0 {
+            text = text + ", "
+        }
+        text = text + strconv.Itoa(cg.target.irqPins[i])
+    }
+    return text
+}
+
+// validateIrqPin diagnoses one literal pin argument that is not
+// interrupt-capable on the selected board. Non-literal pins remain
+// runtime-checked.
+fn validateIrqPin(cg: *CG, e: ast.Expr, argIdx: int) {
+    if len(e.callArgs) <= argIdx || len(cg.target.irqPins) == 0 {
+        return
+    }
+    pin, isLit := literalInt(e.callArgs[argIdx])
+    if !isLit {
+        return
+    }
+    if !irqPinListed(cg, pin) {
+        exprError(cg, e.callArgs[argIdx], "pin " + strconv.Itoa(pin) + " has no external interrupt on board '" + cg.target.name + "' (interrupt pins: " + irqPinListText(cg) + ")")
+    }
+}
+
+// validateIrqCall validates the literal pin arguments of every irq
+// module entry point. AttachQuadrature additionally rejects identical
+// literal pin pairs, which can never form an encoder.
+fn validateIrqCall(cg: *CG, e: ast.Expr, fname: string) {
+    if str.Equal(fname, "irq.AttachQuadrature") {
+        validateIrqPin(cg, e, 0)
+        validateIrqPin(cg, e, 1)
+        if len(e.callArgs) == 2 {
+            a, aok := literalInt(e.callArgs[0])
+            b, bok := literalInt(e.callArgs[1])
+            if aok && bok && a == b {
+                exprError(cg, e.callArgs[1], "quadrature channels must be two distinct pins")
+            }
+        }
+        return
+    }
+    validateIrqPin(cg, e, 0)
 }
 
 // emitMappedCall intercepts calls to builtins and stdlib functions that
@@ -1419,6 +1554,21 @@ fn emitMappedCall(cg: *CG, e: ast.Expr, fname: string) -> (string, bool) {
         str.Equal(fname, "gpio.Read") || str.Equal(fname, "gpio.Toggle")
     if isGpio {
         validateGpioCall(cg, e)
+        return "", false
+    }
+    if str.Equal(fname, "adc.Read") {
+        validateAdcCall(cg, e)
+        return "", false
+    }
+    if str.Equal(fname, "pwm.Write") || str.Equal(fname, "pwm.Stop") {
+        validatePwmCall(cg, e)
+        return "", false
+    }
+    isIrq := str.Equal(fname, "irq.Attach") || str.Equal(fname, "irq.Detach") ||
+        str.Equal(fname, "irq.Count") || str.Equal(fname, "irq.LastMicros") ||
+        str.Equal(fname, "irq.Position") || str.Equal(fname, "irq.AttachQuadrature")
+    if isIrq {
+        validateIrqCall(cg, e, fname)
         return "", false
     }
     if str.Equal(fname, "println") || str.Equal(fname, "io.PrintLine") || str.Equal(fname, "io.PrintErrorLine") {
@@ -2114,6 +2264,44 @@ fn emitStmtExpr(cg: *CG, e: ast.Expr) -> string {
     return emitExpr(cg, e)
 }
 
+// emitDiscardStmtExpr emits a source-level expression statement — an
+// expression whose value the program discards. C compilers reject
+// statements with no effect under -Wunused-value, and in this language
+// subset every non-call expression is pure, so anything that is not a
+// direct (unhoisted) call must be explicitly void-cast. That covers
+// bare values produced when the effectful part was hoisted into a
+// temporary as well as pathological pure statements like `5 - 3;`,
+// which the checker accepts. The cast is semantically transparent, so
+// applying it broadly is always safe; direct calls keep their clean
+// uncast spelling because they dominate real firmware.
+fn emitDiscardStmtExpr(cg: *CG, e: ast.Expr) -> string {
+    text := emitStmtExpr(cg, e)
+    if e.kind != ast.EX_CALL || isInertExprText(text) {
+        return "(void)(" + text + ")"
+    }
+    return text
+}
+
+// isInertExprText reports whether emitted C text is a bare value with no
+// side effect of its own: a plain identifier (typically a hoisted
+// temporary) or a numeric literal. Calls, assignments, and comma chains
+// always end in a parenthesis or contain an operator and so never match.
+fn isInertExprText(text: string) -> bool {
+    n := str.Len(text)
+    if n == 0 {
+        return false
+    }
+    for i := 0; i < n; i = i + 1 {
+        c := text[i]
+        isDigit := c >= 48 && c <= 57
+        isAlpha := (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+        if !isDigit && !isAlpha && c != 95 {
+            return false
+        }
+    }
+    return true
+}
+
 // emitExpr is the pure-expression lowering entry point: it returns C text
 // for one expression without emitting hoisting statements. Pre-hoisted
 // expressions are substituted by their temporary name. Every unsupported
@@ -2758,7 +2946,7 @@ fn emitStmt(cg: *CG, s: ast.Stmt) {
         return
     }
     if s.kind == ast.ST_EXPR && len(s.expr) == 1 {
-        line(cg, emitStmtExpr(cg, s.expr[0]) + ";")
+        line(cg, emitDiscardStmtExpr(cg, s.expr[0]) + ";")
         return
     }
     if s.kind == ast.ST_IF {

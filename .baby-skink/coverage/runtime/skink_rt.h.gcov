@@ -195,32 +195,64 @@ function skink_str_peek called 4 returned 100% blocks executed 100%
         -:  189:/* Count of bytes waiting in the RX ring buffer. */
         -:  190:int32_t skink_uart_available(void);
         -:  191:
-        -:  192:/* ------------------------------------------------------------------ */
-        -:  193:/* platform hooks — implemented by each arch, used by the core.        */
-        -:  194:/* Not normally called by generated code directly.                     */
-        -:  195:/* ------------------------------------------------------------------ */
+        -:  192:/* adc — 10-bit single-ended conversions, AVcc reference */
+        -:  193:/* Enable the ADC with a /128 prescaler (lazy on first read). */
+        -:  194:void    skink_adc_init(void);
+        -:  195:int32_t skink_adc_read(int32_t channel);   /* 0..1023, 0 if invalid */
         -:  196:
-        -:  197:/* Emit one raw output byte (stdout on host, UART0 TX on AVR). */
-        -:  198:void  skink_out_byte(uint8_t b);
-        -:  199:/* Raw memory allocation backing the RC layer; never returns NULL
-        -:  200: * for a request the platform can satisfy (the core panics otherwise). */
-        -:  201:void *skink_platform_alloc(size_t n);
-        -:  202:/* Raw memory free backing the RC layer; may be a no-op. */
-        -:  203:void  skink_platform_free(void *p);
-        -:  204:/* Stop the world after a panic; never returns. */
-        -:  205:void  skink_platform_halt(void) __attribute__((noreturn));
-        -:  206:
-        -:  207:/* ------------------------------------------------------------------ */
-        -:  208:/* forward-looking ABI (slices / maps / ARC) — declarations only,      */
-        -:  209:/* intentionally NOT implemented yet.                                  */
-        -:  210:/* ------------------------------------------------------------------ */
-        -:  211:
-        -:  212:/* Length/capacity slice header for the future slice ABI. */
-        -:  213:typedef struct {
-        -:  214:    void   *data;
-        -:  215:    int32_t len;
-        -:  216:    int32_t cap;
-        -:  217:    int32_t esz;   /* element size in bytes */
-        -:  218:} SkinkSlice;
-        -:  219:
-        -:  220:#endif /* SKINK_RT_H */
+        -:  197:/* i2c (TWI) — blocking master, byte primitives */
+        -:  198:void    skink_i2c_init(int32_t speed_hz);
+        -:  199:/* START + address; rw 0=write 1=read; 0 on slave ACK else negative. */
+        -:  200:int32_t skink_i2c_start(int32_t addr, int32_t rw);
+        -:  201:int32_t skink_i2c_write_byte(int32_t b);   /* 0 on ACK else negative  */
+        -:  202:int32_t skink_i2c_read_byte(int32_t ack);  /* byte or -1 on bus error */
+        -:  203:void    skink_i2c_stop(void);
+        -:  204:
+        -:  205:/* spi — master mode, byte transfers; CS managed by the app via GPIO */
+        -:  206:void    skink_spi_init(int32_t mode);      /* mode 0-3, clock/4       */
+        -:  207:int32_t skink_spi_transfer(int32_t b);     /* received byte           */
+        -:  208:
+        -:  209:/* pwm — Arduino analogWrite semantics: duty 0..255 clamped;
+        -:  210: * 0 drives LOW, 255 drives HIGH, in-between is 8-bit PWM */
+        -:  211:void    skink_pwm_write(int32_t pin, int32_t duty);
+        -:  212:void    skink_pwm_stop(int32_t pin);
+        -:  213:
+        -:  214:/* irq — external interrupt capture. NO user code runs in interrupt
+        -:  215: * context: ISRs only record edge counts, microsecond timestamps, and
+        -:  216: * decoded quadrature positions; applications poll those records. */
+        -:  217:int32_t skink_irq_attach(int32_t pin, int32_t mode);  /* 0 ok, -1 bad pin */
+        -:  218:int32_t skink_irq_attach_quadrature(int32_t pin_a, int32_t pin_b);
+        -:  219:void    skink_irq_detach(int32_t pin);
+        -:  220:int64_t skink_irq_count(int32_t pin);        /* edges since attach      */
+        -:  221:int64_t skink_irq_last_micros(int32_t pin);  /* last-edge timestamp     */
+        -:  222:int64_t skink_irq_position(int32_t pin);     /* quadrature position     */
+        -:  223:
+        -:  224:/* ------------------------------------------------------------------ */
+        -:  225:/* platform hooks — implemented by each arch, used by the core.        */
+        -:  226:/* Not normally called by generated code directly.                     */
+        -:  227:/* ------------------------------------------------------------------ */
+        -:  228:
+        -:  229:/* Emit one raw output byte (stdout on host, UART0 TX on AVR). */
+        -:  230:void  skink_out_byte(uint8_t b);
+        -:  231:/* Raw memory allocation backing the RC layer; never returns NULL
+        -:  232: * for a request the platform can satisfy (the core panics otherwise). */
+        -:  233:void *skink_platform_alloc(size_t n);
+        -:  234:/* Raw memory free backing the RC layer; may be a no-op. */
+        -:  235:void  skink_platform_free(void *p);
+        -:  236:/* Stop the world after a panic; never returns. */
+        -:  237:void  skink_platform_halt(void) __attribute__((noreturn));
+        -:  238:
+        -:  239:/* ------------------------------------------------------------------ */
+        -:  240:/* forward-looking ABI (slices / maps / ARC) — declarations only,      */
+        -:  241:/* intentionally NOT implemented yet.                                  */
+        -:  242:/* ------------------------------------------------------------------ */
+        -:  243:
+        -:  244:/* Length/capacity slice header for the future slice ABI. */
+        -:  245:typedef struct {
+        -:  246:    void   *data;
+        -:  247:    int32_t len;
+        -:  248:    int32_t cap;
+        -:  249:    int32_t esz;   /* element size in bytes */
+        -:  250:} SkinkSlice;
+        -:  251:
+        -:  252:#endif /* SKINK_RT_H */

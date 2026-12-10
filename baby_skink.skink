@@ -22,6 +22,7 @@ import "std/str"
 import "std/strconv"
 import "pkg/babyhome"
 import "pkg/board"
+import "pkg/boardtoml"
 import "pkg/frontend"
 import "pkg/emit_c"
 import "pkg/toolchain"
@@ -44,8 +45,8 @@ fn printErrors(errs: []string) {
 }
 
 // makeTarget converts a parsed board.Board profile into the emit_c.Target
-// structure consumed by the C emitter, pulling peripheral counts from the
-// profile's peripheral table.
+// structure consumed by the C emitter, pulling peripheral counts and the
+// PWM pin table from the profile's peripheral metadata.
 fn makeTarget(prof: board.Board) -> emit_c.Target {
     t := emit_c.Target{}
     t.name = prof.Name
@@ -59,6 +60,19 @@ fn makeTarget(prof: board.Board) -> emit_c.Target {
     t.entry = prof.Entry
     t.gpioCount = board.IntValue(prof, "peripherals.gpio_count", 0)
     t.uartCount = board.IntValue(prof, "peripherals.uart_count", 0)
+    t.adcChannels = board.IntValue(prof, "peripherals.adc_channels", 0)
+    t.spiCount = board.IntValue(prof, "peripherals.spi_count", 0)
+    t.i2cCount = board.IntValue(prof, "peripherals.i2c_count", 0)
+    t.pwmPins = []int{}
+    pinTexts := board.ArrayValue(prof, "peripherals.pwm_pins")
+    for i := 0; i < len(pinTexts); i = i + 1 {
+        t.pwmPins = append(t.pwmPins, boardtoml.ParseIntText(pinTexts[i]))
+    }
+    t.irqPins = []int{}
+    irqTexts := board.ArrayValue(prof, "peripherals.external_interrupts")
+    for i := 0; i < len(irqTexts); i = i + 1 {
+        t.irqPins = append(t.irqPins, boardtoml.ParseIntText(irqTexts[i]))
+    }
     return t
 }
 

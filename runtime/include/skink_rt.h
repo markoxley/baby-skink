@@ -189,6 +189,38 @@ int32_t skink_uart_read_byte(void);   /* -1 when empty */
 /* Count of bytes waiting in the RX ring buffer. */
 int32_t skink_uart_available(void);
 
+/* adc — 10-bit single-ended conversions, AVcc reference */
+/* Enable the ADC with a /128 prescaler (lazy on first read). */
+void    skink_adc_init(void);
+int32_t skink_adc_read(int32_t channel);   /* 0..1023, 0 if invalid */
+
+/* i2c (TWI) — blocking master, byte primitives */
+void    skink_i2c_init(int32_t speed_hz);
+/* START + address; rw 0=write 1=read; 0 on slave ACK else negative. */
+int32_t skink_i2c_start(int32_t addr, int32_t rw);
+int32_t skink_i2c_write_byte(int32_t b);   /* 0 on ACK else negative  */
+int32_t skink_i2c_read_byte(int32_t ack);  /* byte or -1 on bus error */
+void    skink_i2c_stop(void);
+
+/* spi — master mode, byte transfers; CS managed by the app via GPIO */
+void    skink_spi_init(int32_t mode);      /* mode 0-3, clock/4       */
+int32_t skink_spi_transfer(int32_t b);     /* received byte           */
+
+/* pwm — Arduino analogWrite semantics: duty 0..255 clamped;
+ * 0 drives LOW, 255 drives HIGH, in-between is 8-bit PWM */
+void    skink_pwm_write(int32_t pin, int32_t duty);
+void    skink_pwm_stop(int32_t pin);
+
+/* irq — external interrupt capture. NO user code runs in interrupt
+ * context: ISRs only record edge counts, microsecond timestamps, and
+ * decoded quadrature positions; applications poll those records. */
+int32_t skink_irq_attach(int32_t pin, int32_t mode);  /* 0 ok, -1 bad pin */
+int32_t skink_irq_attach_quadrature(int32_t pin_a, int32_t pin_b);
+void    skink_irq_detach(int32_t pin);
+int64_t skink_irq_count(int32_t pin);        /* edges since attach      */
+int64_t skink_irq_last_micros(int32_t pin);  /* last-edge timestamp     */
+int64_t skink_irq_position(int32_t pin);     /* quadrature position     */
+
 /* ------------------------------------------------------------------ */
 /* platform hooks — implemented by each arch, used by the core.        */
 /* Not normally called by generated code directly.                     */

@@ -9,8 +9,9 @@
  * Purpose: AVR timing services for the baby-skink runtime: implements
  *          skink_millis / skink_micros / skink_delay_ms / skink_delay_us
  *          for ATmega328p/2560 using timer0 in the same overall
- *          arrangement as the Arduino core (prescaler 64, overflow
- *          interrupt), but implemented directly against registers with
+ *          arrangement as the Arduino core (fast PWM mode, prescaler
+ *          64, overflow interrupt — the fast PWM period is identical
+ *          to normal mode while allowing OC0A/OC0B PWM output), but implemented directly against registers with
  *          exact integer math.
  * Author:  Mark Oxley
  * Created: 2026
@@ -62,8 +63,13 @@ ISR(TIMER0_OVF_vect) {
 /* Start timer0 with prescaler 64 and enable its overflow interrupt.
  * Called once from skink_board_init(). Not part of the skink ABI. */
 void skink_avr_timer0_init(void) {
-    /* normal mode (WGM01:0 = 0), prescaler 64 (CS01:0 = 1,1) */
-    TCCR0A = 0u;
+    /* fast PWM mode (WGM01:0 = 1,1), prescaler 64 (CS01:0 = 1,1).
+     * Fast PWM counts 0..255 exactly like normal mode, so the overflow
+     * period and interrupt timing are unchanged — but the mode lets the
+     * OC0A/OC0B compare outputs generate PWM (analogWrite on the pins
+     * wired to them) without disturbing the time base, matching the
+     * Arduino core's arrangement. */
+    TCCR0A = (uint8_t)((1u << WGM01) | (1u << WGM00));
     TCCR0B = (uint8_t)((1u << CS01) | (1u << CS00));
     TIMSK0 = (uint8_t)(1u << TOIE0);
 }

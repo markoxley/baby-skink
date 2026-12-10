@@ -1,0 +1,26 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/uno_bad_adc_channel.skink
+// Purpose: Compile-fail fixture: the Uno exposes ADC channels 0..5 (A0-A5), so a literal reference to channel 6 must be rejected.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Compile-fail fixture: ADC channel 6 does not exist on the Uno.
+module main
+
+import "mcu/adc"
+
+// main samples channel 6, outside the Uno's 0..5 range, so compilation
+// must fail. (The Nano, which exposes 8 channels, accepts this.)
+fn main() -> int {
+    v := adc.Read(6)
+    println(v)
+    return 0
+}

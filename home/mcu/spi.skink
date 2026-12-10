@@ -1,0 +1,50 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    home/mcu/spi.skink
+// Purpose: mcu/spi — SPI master for baby-skink MCU targets.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// mcu/spi — SPI master for baby-skink MCU targets.
+//
+// The hardware SS pin is NOT managed by this module: many devices need
+// chip-select held across several transfers, so slave selection belongs
+// to the application through mcu/gpio. Transfers are byte-oriented
+// because the language tracer does not implement slices yet; multi-byte
+// exchanges are loops over Transfer.
+module spi
+
+// Clock polarity/phase modes, same numbering as the Arduino SPI library.
+pub const MODE0 = 0
+pub const MODE1 = 1
+pub const MODE2 = 2
+pub const MODE3 = 3
+
+// skink_spi_init is the runtime hook configuring the SPI hardware.
+extern fn skink_spi_init(mode: int)
+// skink_spi_transfer is the runtime hook exchanging one byte.
+extern fn skink_spi_transfer(b: int) -> int
+
+// Init configures the bus as master in mode 0, MSB first, at a quarter
+// of the CPU clock (4 MHz on a 16 MHz board).
+pub fn Init() {
+    skink_spi_init(MODE0)
+}
+
+// InitMode configures the bus as master in the given clock mode.
+pub fn InitMode(mode: int) {
+    skink_spi_init(mode)
+}
+
+// Transfer clocks one byte out while clocking one in — SPI is always
+// full duplex. Returns the byte received during the same eight clocks.
+pub fn Transfer(b: int) -> int {
+    return skink_spi_transfer(b)
+}

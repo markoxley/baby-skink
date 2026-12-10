@@ -1,0 +1,40 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    home/mcu/pwm.skink
+// Purpose: mcu/pwm — pulse-width modulation output for baby-skink MCU
+//          targets, with Arduino analogWrite-compatible semantics.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// mcu/pwm — PWM output for baby-skink MCU targets.
+//
+// Only the board's PWM-capable pins may be used (on the Uno: 3, 5, 6,
+// 9, 10 and 11); literal pins are validated at compile time. The PWM
+// frequency is fixed by the hardware timer arrangement — roughly
+// 490 Hz on most pins and 976 Hz on the pins sharing timer0 — matching
+// the Arduino core.
+module pwm
+
+// skink_pwm_write is the runtime hook setting a pin's PWM duty cycle.
+extern fn skink_pwm_write(pin: int, duty: int)
+// skink_pwm_stop is the runtime hook returning a pin to GPIO output.
+extern fn skink_pwm_stop(pin: int)
+
+// Write sets the duty cycle of a PWM-capable pin, 0..255. Duty 0 is a
+// constant LOW and 255 a constant HIGH, so the scale is truly linear;
+// values outside the range are clamped.
+pub fn Write(pin: int, duty: int) {
+    skink_pwm_write(pin, duty)
+}
+
+// Stop disconnects the PWM output and leaves the pin driven LOW.
+pub fn Stop(pin: int) {
+    skink_pwm_stop(pin)
+}

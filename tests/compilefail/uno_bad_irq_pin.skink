@@ -1,0 +1,26 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/uno_bad_irq_pin.skink
+// Purpose: Compile-fail fixture: only pins 2 and 3 have external interrupts on the Uno, so a literal attach on pin 4 must be rejected.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Compile-fail fixture: pin 4 has no external interrupt on the Uno.
+module main
+
+import "mcu/irq"
+
+// main attaches pin 4, which is not interrupt-capable on the Uno, so
+// compilation must fail. (On the Mega2560 pin 4 is also invalid — its
+// interrupt pins are 2, 3, 18, 19, 20, 21.)
+fn main() -> int {
+    irq.Attach(4, irq.EDGE_FALLING)
+    return 0
+}

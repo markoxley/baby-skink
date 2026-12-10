@@ -1,0 +1,48 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    examples/uno/bump_sensor.skink
+// Purpose: Example: count bump-sensor presses on interrupt pin 2 with timestamp-based debounce, reporting over UART.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Example: count presses of a bump sensor wired to pin 2 (an external
+// interrupt pin on the Uno/Nano) and report the count over the serial
+// console. The sensor is read by interrupt capture, so no press is ever
+// missed — even while the main loop is busy printing.
+module main
+
+import "mcu/irq"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+// main counts falling edges (the sensor pulls the pin low when hit) and
+// prints the total whenever it settles. Mechanical contacts bounce for
+// a few milliseconds per press, producing clusters of edges; printing
+// only once the count has been stable for 30 ms collapses each cluster
+// into one reported press.
+fn main() {
+    uart.Init(9600)
+    if irq.Attach(2, irq.EDGE_FALLING) != 0 {
+        io.PrintLine("pin 2 has no interrupt on this board")
+        return
+    }
+    reported := int64(0)
+    for {
+        raw := irq.Count(2)
+        now := timer.Micros()
+        // report only when the input has been quiet for 30 ms
+        if raw != reported && now - irq.LastMicros(2) > int64(30000) {
+            reported = raw
+            io.PrintLine("bumps: " + io.Itoa64(reported))
+        }
+        timer.DelayMs(20)
+    }
+}

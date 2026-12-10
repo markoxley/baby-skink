@@ -1,0 +1,92 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    home/mcu/irq.skink
+// Purpose: mcu/irq — external interrupt capture for baby-skink MCU
+//          targets: edge counting, edge timestamps, and quadrature
+//          decoding through a polling API.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// mcu/irq — external interrupt capture for baby-skink MCU targets.
+//
+// No user code ever runs in interrupt context. The runtime ISRs only
+// record what happened — edge counts, microsecond timestamps of the
+// last edge, and decoded quadrature positions — and applications poll
+// those records. Nothing is lost to slow polling because the hardware
+// latches every edge; what polling removes is the entire class of
+// reentrancy bugs that callbacks into the reference-counted runtime
+// would create.
+//
+// Only the board's external-interrupt pins may be used (on the Uno:
+// pins 2 and 3); literal pins are validated at compile time. Attached
+// pins are configured as inputs with pull-ups enabled, suiting bump
+// sensors and open-collector encoder outputs.
+module irq
+
+// Edge modes, matching the AVR sense-control encoding. There is no
+// level-triggered mode: a level interrupt refires continuously while the
+// line is held, which is meaningless in an edge-counting model and would
+// starve the main program.
+pub const EDGE_CHANGE = 1
+pub const EDGE_FALLING = 2
+pub const EDGE_RISING = 3
+
+// skink_irq_attach is the runtime hook enabling edge capture.
+extern fn skink_irq_attach(pin: int, mode: int) -> int
+// skink_irq_attach_quadrature is the runtime hook enabling 4x decoding.
+extern fn skink_irq_attach_quadrature(pin_a: int, pin_b: int) -> int
+// skink_irq_detach is the runtime hook disabling capture.
+extern fn skink_irq_detach(pin: int)
+// skink_irq_count is the runtime hook reading the edge counter.
+extern fn skink_irq_count(pin: int) -> int64
+// skink_irq_last_micros is the runtime hook reading the edge timestamp.
+extern fn skink_irq_last_micros(pin: int) -> int64
+// skink_irq_position is the runtime hook reading the quadrature position.
+extern fn skink_irq_position(pin: int) -> int64
+
+// Attach enables edge capture on an interrupt-capable pin in the given
+// edge mode and resets its counters. Returns 0 on success, negative
+// when the pin has no external interrupt.
+pub fn Attach(pin: int, mode: int) -> int {
+    return skink_irq_attach(pin, mode)
+}
+
+// AttachQuadrature enables full 4x quadrature decoding on a pin pair.
+// Both pins must be interrupt-capable and distinct; every edge of both
+// channels is decoded, giving four counts per encoder cycle with
+// direction encoded in the sign. Returns 0 on success, negative on
+// invalid pins.
+pub fn AttachQuadrature(pinA: int, pinB: int) -> int {
+    return skink_irq_attach_quadrature(pinA, pinB)
+}
+
+// Detach disables capture on a pin.
+pub fn Detach(pin: int) {
+    skink_irq_detach(pin)
+}
+
+// Count returns the number of captured edges since Attach.
+pub fn Count(pin: int) -> int64 {
+    return skink_irq_count(pin)
+}
+
+// LastMicros returns the microsecond timestamp of the most recent edge,
+// or 0 before the first. Use it for debounce windows and pulse-rate
+// measurement.
+pub fn LastMicros(pin: int) -> int64 {
+    return skink_irq_last_micros(pin)
+}
+
+// Position returns the decoded position of the encoder pair the pin
+// belongs to; either pin of the pair may be passed. The sign encodes
+// direction, with the sign convention fixed for a given wiring.
+pub fn Position(pin: int) -> int64 {
+    return skink_irq_position(pin)
+}

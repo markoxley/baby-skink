@@ -1,0 +1,25 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/host_i2c.skink
+// Purpose: Compile-fail fixture: the host smoke target has no physical I2C/TWI bus peripheral, so mcu/i2c use must be rejected.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Compile-fail fixture: the host smoke target has no physical I2C/TWI bus
+// peripheral, so the import must be rejected.
+module main
+
+import "mcu/i2c"
+
+// main references the peripheral, which the host target must reject.
+fn main() -> int {
+    i2c.Init()
+    return 0
+}

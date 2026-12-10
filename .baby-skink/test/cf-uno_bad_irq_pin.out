@@ -1,0 +1,1 @@
+tests/compilefail/uno_bad_irq_pin.skink:24:16: error: pin 4 has no external interrupt on board 'uno' (interrupt pins: 2, 3)

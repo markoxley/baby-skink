@@ -1,0 +1,24 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/compilefail/host_irq.skink
+// Purpose: Compile-fail fixture: the host smoke target has no external interrupt lines, so mcu/irq use must be rejected.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Compile-fail fixture: the host smoke target has no interrupt hardware.
+module main
+
+import "mcu/irq"
+
+// main attaches a pin, which the host target must reject.
+fn main() -> int {
+    irq.Attach(2, irq.EDGE_RISING)
+    return 0
+}

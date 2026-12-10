@@ -29,7 +29,7 @@ The compiler LCOV report covers production `pkg/*.skink` files, the test
 files themselves, and the canonical frontend dependencies in
 `../../skink/std/`. Only the production files are meaningful quality gates.
 
-Current production-file line coverage (2026-12-09 measurement):
+Current production-file line coverage (2026-12-10 measurement):
 
 | file | line coverage |
 | --- | --- |
@@ -38,7 +38,7 @@ Current production-file line coverage (2026-12-09 measurement):
 | `pkg/diagnostics.skink` | 100% (8/8) |
 | `pkg/frontend.skink` | 100% (10/10) |
 | `pkg/toolchain.skink` | 100% (48/48) |
-| `pkg/emit_c.skink` | 99.8% (2099/2103) |
+| `pkg/emit_c.skink` | 99.8% (2177/2181) |
 | `pkg/babyhome.skink` | 90.9% (20/22) |
 
 Test files may show under 100% because negative-path test helpers contain
@@ -54,24 +54,33 @@ Branch coverage below 100% in those files is dominated by defensive
 impossibilities (e.g. allocation failure inside `realloc` growth) and in the
 test harness itself, neither of which is a product gap.
 
+The AVR drivers (`avr_gpio.c`, `avr_uart.c`, `avr_time.c`, `avr_adc.c`,
+`avr_pwm.c`, `avr_i2c.c`, `avr_spi.c`, `avr_irq.c`) cannot execute on the host and so
+carry no line-coverage measurement. Their test evidence today is
+warning-free `-Wall -Wextra -Werror` cross-compilation for both ATmega328P
+and ATmega2560 in the harness — every driver linked into one image — plus
+register-level review against the datasheets. Executable coverage requires
+the planned simavr-backed simulator harness, which is roadmap work.
+
 ## The six intentional uncovered lines
 
-Exactly six production lines are uncovered, and each is intentional:
+Exactly six production lines are uncovered (four in the emitter plus
+the two readlink-cleanup lines), and each is intentional:
 
 1. `pkg/babyhome.skink:44-45` — the `readlink("/proc/self/exe")` failure
    cleanup. There is no portable way to make readlink of the process's own
    exe symlink fail on a Linux test host, and the non-Linux fallback policy
    is tested separately through `rootFrom`.
-2. `pkg/emit_c.skink:1741` and `:1772` — the qualified-name constant/global
+2. `pkg/emit_c.skink:1891` and `:1922` — the qualified-name constant/global
    fallbacks in `emitField`. A field access always flattens to a dotted
    name, and `localQualifiedName` never rewrites an already-dotted name to a
    different key, so the qualified fallback cannot differ from the primary
    lookup that just ran. The lines remain as defensive ordering only.
-3. `pkg/emit_c.skink:1874` — the empty-tuple `fields = "0"` initializer.
+3. `pkg/emit_c.skink:2024` — the empty-tuple `fields = "0"` initializer.
    Tuple types require at least two elements, so a tuple expression with a
    valid type never reaches the empty-fields branch; invalid types are
    diagnosed before it.
-4. `pkg/emit_c.skink:2362` — the empty-element-type skip in multi-value
+4. `pkg/emit_c.skink:2550` — the empty-element-type skip in multi-value
    declarations. A tuple element whose type fails lowering is diagnosed by
    `tupleCTypeFromChecker` before destructuring begins; the skip only
    prevents cascade output if corrupted metadata ever reaches the emitter.

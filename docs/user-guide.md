@@ -16,16 +16,21 @@ Contents:
 6. [GPIO](#6-gpio)
 7. [UART serial](#7-uart-serial)
 8. [Timing](#8-timing)
-9. [Console output and formatting](#9-console-output-and-formatting)
-10. [Errors and the `?` operator](#10-errors-and-the--operator)
-11. [Memory: ARC, strings, and the RAM budget](#11-memory-arc-strings-and-the-ram-budget)
-12. [Flash/RAM limits and `avr-size`](#12-flashram-limits-and-avr-size)
-13. [Flashing hardware](#13-flashing-hardware)
-14. [Capabilities and compile-time errors](#14-capabilities-and-compile-time-errors)
-15. [Using a custom or cloned board profile](#15-using-a-custom-or-cloned-board-profile)
-16. [Inspecting the generated C](#16-inspecting-the-generated-c)
-17. [What is not supported yet](#17-what-is-not-supported-yet)
-18. [Troubleshooting](#18-troubleshooting)
+9. [ADC — analog input](#9-adc--analog-input)
+10. [PWM output](#10-pwm-output)
+11. [I2C (TWI)](#11-i2c-twi)
+12. [SPI](#12-spi)
+13. [Interrupts](#13-interrupts)
+14. [Console output and formatting](#14-console-output-and-formatting)
+15. [Errors and the `?` operator](#15-errors-and-the--operator)
+16. [Memory: ARC, strings, and the RAM budget](#16-memory-arc-strings-and-the-ram-budget)
+17. [Flash/RAM limits and `avr-size`](#17-flashram-limits-and-avr-size)
+18. [Flashing hardware](#18-flashing-hardware)
+19. [Capabilities and compile-time errors](#19-capabilities-and-compile-time-errors)
+20. [Using a custom or cloned board profile](#20-using-a-custom-or-cloned-board-profile)
+21. [Inspecting the generated C](#21-inspecting-the-generated-c)
+22. [What is not supported yet](#22-what-is-not-supported-yet)
+23. [Troubleshooting](#23-troubleshooting)
 
 ## 1. Getting set up
 
@@ -170,8 +175,8 @@ Rules specific to MCU programs:
   4. enabled interrupts,
   5. initialized all global variables in declaration order.
 - Programs are compiled with a **no-std overlay**: `std/io`, `std/str`, and
-  `std/errors` exist in reduced MCU form, and `mcu/gpio`, `mcu/uart`, and
-  `mcu/timer` provide hardware access. Hosted modules such as `std/fs` or
+  `std/errors` exist in reduced MCU form, and the `mcu/*` modules
+  provide hardware access. Hosted modules such as `std/fs` or
   `std/net` do not exist on MCU boards and fail at import resolution.
 - You can split firmware across multiple modules of your own: put a second
   `.skink` file beside your program with its own `module` declaration and
@@ -203,7 +208,7 @@ relying on argument boundaries. Payload-free enum variants print as their
 integer ordinals, and other types (floats, structs) are compile-time errors.
 Floating-point formatting is **not** available on AVR (`float_fmt = false`);
 format scaled integers instead — see
-[§9](#9-console-output-and-formatting).
+[§14](#14-console-output-and-formatting).
 
 ### `std/str` — strings
 
@@ -227,11 +232,11 @@ string indexing (`s[i]`), iteration, and slicing are not implemented yet —
 | `err == nil` / `err != nil` | true when the message is empty |
 
 `errors.Error` is a small struct, not the hosted `error` interface. The `?`
-operator works with it — see [§10](#10-errors-and-the--operator).
+operator works with it — see [§15](#15-errors-and-the--operator).
 
-### `mcu/gpio`, `mcu/uart`, `mcu/timer`
+### `mcu/gpio`, `mcu/uart`, `mcu/timer`, `mcu/adc`, `mcu/pwm`, `mcu/i2c`, `mcu/spi`, `mcu/irq`
 
-See the next three sections.
+See the next eight sections.
 
 ## 6. GPIO
 
@@ -265,8 +270,6 @@ like indexing raw hardware in C.
 The onboard LED is pin 13 on Uno/Nano/Mega2560 and is already configured as
 an output by board initialization.
 
-There is no ADC/PWM/I2C/SPI support yet; those peripherals will arrive as
-separate `mcu/*` modules gated by board capability metadata.
 
 ## 7. UART serial
 
@@ -333,7 +336,267 @@ producing inaccurate delays.
 `millis()` rollover bug does not apply), but remember `io.Itoa` takes `int`;
 use `io.Itoa64` for timestamps.
 
-## 9. Console output and formatting
+## 9. ADC — analog input
+
+```skink
+import "mcu/adc"
+```
+
+| function | behavior |
+| --- | --- |
+| `adc.Init()` | enable the ADC explicitly (optional — first `Read` initializes it) |
+| `adc.Read(channel) -> int` | one blocking conversion, result `0`–`1023` |
+
+Channels are **ADC mux channel numbers**, which correspond to the analog
+inputs in order: channel `0` is `A0`, channel `1` is `A1`, and so on. The
+conversion is 10-bit, single-ended, referenced to the board's `AVcc` — the
+same arrangement as Arduino `analogRead`, so `0` is ground and `1023` is
+the supply voltage.
+
+Literal channel numbers are validated against the board's channel count at
+compile time — and the count is genuinely board-specific:
+
+```text
+meter.skink:9:19: error: ADC channel 6 is outside board 'uno' range 0..5
+```
+
+The Uno exposes 6 channels (A0–A5) while the Nano exposes all 8 and the
+Mega2560 exposes 16, so the same source can be valid firmware on one board
+and a compile error on another. Computed channel numbers cannot be checked
+at compile time; out-of-range values read as `0` at runtime rather than
+selecting undefined hardware mux states.
+
+Each conversion takes microseconds (the ADC clock runs at 1/128 of the CPU
+clock), so the blocking read is never a timing problem in practice.
+
+`examples/uno/analog_read.skink` is a complete print-the-voltage demo.
+
+## 10. PWM output
+
+```skink
+import "mcu/pwm"
+```
+
+| function | behavior |
+| --- | --- |
+| `pwm.Write(pin, duty)` | set duty cycle `0`–`255` on a PWM-capable pin |
+| `pwm.Stop(pin)` | disconnect PWM, leaving the pin driven LOW |
+
+The semantics match Arduino `analogWrite`: duty `0` is a constant LOW and
+`255` a constant HIGH, so the scale is truly linear, and values outside
+`0`–`255` are clamped rather than wrapped. Pins are Arduino logical pin
+numbers, same as GPIO.
+
+**Only PWM-capable pins work**, and the compiler knows which they are —
+literal pins are validated against the board's pin table:
+
+```text
+fader.skink:7:15: error: pin 4 is not PWM-capable on board 'uno' (PWM pins: 3, 5, 6, 9, 10, 11)
+```
+
+On the Mega2560 the table is pins 2–13 plus 44–46, so validation is
+genuinely board-data-driven rather than a hard-coded range check. Computed
+pins cannot be validated; a computed non-PWM pin is ignored at runtime
+rather than corrupting unrelated timer registers.
+
+The PWM frequency is fixed by the hardware timers — approximately **490 Hz**
+on most pins and **976 Hz** on the pins wired to timer0 (pins 5 and 6 on the
+Uno/Nano, pins 4 and 13 on the Mega2560). This matches the Arduino core, so
+LED fading, servo-style pulses and motor drivers behave as Arduino users
+expect. Timer0 is shared with the `mcu/timer` time base, but the two
+coexist exactly as they do in Arduino — PWM on those pins does not disturb
+`Millis`/`Micros`.
+
+The `examples/uno/pwm_fade.skink` example is a complete LED fader.
+
+## 11. I2C (TWI)
+
+```skink
+import "mcu/i2c"
+```
+
+| item | behavior |
+| --- | --- |
+| `i2c.Init()` | master mode at 100 kHz |
+| `i2c.InitSpeed(hz)` | master mode at a custom speed (e.g. `i2c.SPEED_FAST` = 400 kHz) |
+| `i2c.WRITE`, `i2c.READ` | direction constants for `Start` |
+| `i2c.Start(addr, dir) -> int` | START + 7-bit address; `0` when the slave ACKed, negative on error/NACK |
+| `i2c.WriteByte(b) -> int` | transmit one byte; `0` on ACK, negative on NACK/error |
+| `i2c.ReadByte(ack) -> int` | receive one byte (`0`–`255`), negative on bus error |
+| `i2c.Stop()` | end the transaction, releasing the bus |
+
+The API is byte-oriented by design: transactions are built from primitives,
+which can express every bus sequence without needing slice types (not yet
+implemented in the tracer). A typical register write-then-read, against a
+24xx EEPROM at bus address `0x50`:
+
+```skink
+i2c.Init()
+if i2c.Start(0x50, i2c.WRITE) == 0 {
+    i2c.WriteByte(0)            // memory address inside the device
+    if i2c.Start(0x50, i2c.READ) == 0 {
+        v := i2c.ReadByte(false)   // final byte: NACK so the slave releases the bus
+        i2c.Stop()
+        println(io.Itoa(v))
+    }
+}
+```
+
+Two rules matter for correct transactions:
+
+- **The last byte of a read must be NACKed** — pass `false` to `ReadByte`
+  for the final byte so the slave knows the transfer is over; pass `true`
+  for all preceding bytes.
+- **Check `Start` for 0** — a negative result means the slave did not
+  answer, and the driver has already released the bus with STOP; continuing
+  to write or read after that is meaningless.
+
+All operations are blocking and polled. Transactions are microseconds to
+milliseconds long and there is no threading on AVR, so this costs nothing.
+On the Uno/Nano the bus is on pins `A4` (SDA) and `A5` (SCL); on the
+Mega2560 pins `20` (SDA) and `21` (SCL). External pull-up resistors are
+required, exactly as with any other I2C master — most breakout boards
+include them.
+
+`examples/uno/i2c_eeprom.skink` is a complete write-then-read demo.
+
+## 12. SPI
+
+```skink
+import "mcu/spi"
+```
+
+| item | behavior |
+| --- | --- |
+| `spi.Init()` | master, mode 0, MSB first, CPU clock/4 (4 MHz at 16 MHz) |
+| `spi.InitMode(mode)` | master in mode 0–3 (`spi.MODE0`–`spi.MODE3`) |
+| `spi.Transfer(b) -> int` | clock one byte out while clocking one in; returns the received byte |
+
+SPI is always full duplex: every `Transfer` simultaneously sends and
+receives a byte. Multi-byte exchanges are loops over `Transfer` (buffer
+APIs arrive with slice support).
+
+**Chip select is your job.** Slave selection is deliberately not managed by
+the module because many devices need CS held low across several transfers —
+drive the CS pin through `mcu/gpio` around your transfer sequence:
+
+```skink
+gpio.Write(10, gpio.LOW)       // assert CS (example: pin 10 on the Uno)
+hi := spi.Transfer(0x03)       // send READ command, receive garbage
+lo := spi.Transfer(0)          // send nothing, receive the response byte
+gpio.Write(10, gpio.HIGH)      // release CS
+```
+
+The hardware pins are fixed: on the Uno/Nano MOSI is pin `11`, MISO `12`,
+SCK `13` (and the hardware SS is pin `10`); on the Mega2560 MOSI `51`,
+MISO `50`, SCK `52` (SS `53`). Note the driver configures the hardware SS
+pin as an output even though it does not drive it — an AVR SPI master
+silently drops out of master mode if SS is ever low while configured as an
+input, a classic hardware trap this design avoids.
+
+## 13. Interrupts
+
+```skink
+import "mcu/irq"
+```
+
+Interrupt capture in baby-skink follows a strict design contract: **no user
+code ever runs in interrupt context**. The runtime ISRs only record what
+happened — edge counts, microsecond timestamps of the last edge, and decoded
+quadrature positions — and your program polls those records. Nothing is lost
+to slow polling because the hardware latches every edge; what this removes
+is the entire class of reentrancy bugs that callbacks into the
+reference-counted runtime would create. It covers the dominant MCU use
+cases: bump sensors, buttons, encoders, and pulse measurement.
+
+| item | behavior |
+| --- | --- |
+| `irq.EDGE_CHANGE`, `irq.EDGE_FALLING`, `irq.EDGE_RISING` | edge modes |
+| `irq.Attach(pin, mode) -> int` | enable capture, resetting counters; `0` on success, negative if the pin has no interrupt |
+| `irq.AttachQuadrature(pinA, pinB) -> int` | enable 4x quadrature decoding on a pin pair |
+| `irq.Detach(pin)` | disable capture |
+| `irq.Count(pin) -> int64` | edges since attach |
+| `irq.LastMicros(pin) -> int64` | timestamp of the last edge, `0` before the first |
+| `irq.Position(pin) -> int64` | quadrature position — either pin of the pair may be passed |
+
+**Only external-interrupt pins work**: on the Uno/Nano pins `2` and `3`; on
+the Mega2560 pins `2`, `3`, `18`, `19`, `20`, `21`. Literal pins are
+validated at compile time:
+
+```text
+bot.skink:9:16: error: pin 4 has no external interrupt on board 'uno' (interrupt pins: 2, 3)
+```
+
+Two hardware conflicts to know on the Mega2560: pins `20`/`21` are also the
+I2C bus, and pins `18`/`19` are UART1 — using a pin for interrupts and a bus
+at the same time is your responsibility to avoid.
+
+Attaching configures the pin as an input **with the pull-up enabled**, which
+suits the common cases: bump sensors and buttons wired pin-to-ground, and
+open-collector encoder outputs. For push-pull signal sources the pull-up is
+harmless.
+
+There is deliberately no level-triggered mode: a level interrupt refires
+continuously for as long as the line is held, which is meaningless in an
+edge-counting model and would starve the main program.
+
+### Bump sensors and buttons
+
+Mechanical contacts bounce for a few milliseconds per press, producing a
+cluster of edges. Because every edge carries a timestamp, debounce is a
+settled-count comparison — report only when the count has been stable for a
+window:
+
+```skink
+irq.Attach(2, irq.EDGE_FALLING)
+reported := int64(0)
+for {
+    raw := irq.Count(2)
+    now := timer.Micros()
+    if raw != reported && now - irq.LastMicros(2) > int64(30000) {
+        reported = raw
+        io.PrintLine("bumps: " + io.Itoa64(reported))
+    }
+    timer.DelayMs(20)
+}
+```
+
+`examples/uno/bump_sensor.skink` is the complete program. Note that edges
+are never lost while the loop prints or delays — the hardware and ISR count
+them regardless; polling only decides when to *look*.
+
+### Quadrature encoders
+
+```skink
+if irq.AttachQuadrature(2, 3) == 0 {
+    for {
+        pos := irq.Position(2)
+        io.PrintLine(io.Itoa64(pos))
+        timer.DelayMs(100)
+    }
+}
+```
+
+The decoder counts **every edge of both channels** in interrupt context —
+four counts per encoder cycle, with direction encoded in the sign — so
+positions stay correct at any speed the hardware can electrically sustain,
+regardless of what the main loop is doing. If the sign reads backwards for
+your wiring, swap the two pins or negate the value. Attaching the same
+literal pin twice is a compile-time error.
+
+On the Uno/Nano one encoder consumes both interrupt pins, so the practical
+limit is **one encoder**; the Mega2560 supports up to **three** on pins
+2/3, 18/19, 20/21. `examples/uno/encoder.skink` prints position and speed
+once per second.
+
+`irq.Count` also keeps counting edges on quadrature pins, so raw edge rates
+remain available for speed measurement alongside the decoded position.
+
+One final rule: do not mix `Attach` and `AttachQuadrature` on the same pin.
+`Attach` resets the pin's capture state, silently breaking the encoder pair
+— pick one mode per pin at a time, or `Detach` first.
+
+## 14. Console output and formatting
 
 Because `float_fmt` is unavailable on AVR, print scaled integers:
 
@@ -359,7 +622,7 @@ Every concatenation allocates — on a 2 KiB RAM machine, prefer printing
 pieces separately in hot loops instead of building long strings (see the
 next section). String interpolation (`"x=\(x)"`) is not implemented yet.
 
-## 10. Errors and the `?` operator
+## 15. Errors and the `?` operator
 
 Firmware code can use Skink's error-propagation idiom with `errors.Error`:
 
@@ -398,7 +661,7 @@ Rules and semantics:
 - The hosted `error` interface type and the universal `any` type are not
   implemented; `errors.Error` is the concrete error representation.
 
-## 11. Memory: ARC, strings, and the RAM budget
+## 16. Memory: ARC, strings, and the RAM budget
 
 baby-skink implements real Skink ownership semantics over a reference-counted
 string representation:
@@ -423,7 +686,7 @@ Practical consequences on a 2 KiB Uno:
   small and short-lived.
 - Allocation failure panics and halts rather than corrupting memory.
 
-## 12. Flash/RAM limits and `avr-size`
+## 17. Flash/RAM limits and `avr-size`
 
 After linking, baby-skink parses `avr-size` output and enforces the board's
 declared budgets:
@@ -435,9 +698,9 @@ declared budgets:
 A program that does not fit fails at compile time with the measured sizes —
 you never flash an image that cannot work. Stack and heap budgets exist in
 the profile metadata but are not yet subtracted automatically; keep the RAM
-headroom guidance of §11 in mind.
+headroom guidance of §16 in mind.
 
-## 13. Flashing hardware
+## 18. Flashing hardware
 
 ```bash
 ./baby-skink --board uno --flash --port /dev/ttyACM0 -o firmware yourprogram.skink
@@ -448,14 +711,14 @@ headroom guidance of §11 in mind.
 - The board must carry the Arduino bootloader. baby-skink does not currently
   drive ISP programmers, but the flash command is part of the editable board
   profile, so you can clone a profile and substitute any avrdude invocation
-  (see §15).
+  (see §20).
 - The port is per-invocation (`--port /dev/ttyUSB0` for cheap Nano clones);
   there is no auto-detection.
 - Flashing only runs after a fully successful compile, link, size check, and
   HEX conversion. A failed flash command exits nonzero with the avrdude
   output intact.
 
-## 14. Capabilities and compile-time errors
+## 19. Capabilities and compile-time errors
 
 baby-skink's central contract: **if a board cannot support a feature, using
 it is a compile-time error** — never silent misbehavior. Two families of
@@ -475,6 +738,20 @@ the backend does not implement it yet:
 sketch.skink:3:13: error: spawn is not yet implemented in the C emitter
 ```
 
+**Peripheral-metadata failures** — hardware access is gated on the board's
+peripheral table, so an import or literal pin/channel that the board does
+not provide is an error naming exactly what is missing:
+
+```text
+sketch.skink:1:1: error: import "mcu/adc" is not supported on board 'host' (no ADC peripheral metadata)
+meter.skink:9:19: error: ADC channel 6 is outside board 'uno' range 0..5
+fader.skink:7:15: error: pin 4 is not PWM-capable on board 'uno' (PWM pins: 3, 5, 6, 9, 10, 11)
+```
+
+The last two are board-data-driven, not hard-coded: the same source compiles
+on the Nano (8 ADC channels) or Mega2560 (PWM on pin 4) where the metadata
+permits it.
+
 You can probe a board's contract without compiling:
 
 ```bash
@@ -486,7 +763,7 @@ The distinction matters for forward compatibility: when threading support
 lands (e.g. for ESP32-class boards), `threads = true` boards will compile
 `spawn` while Uno keeps failing fast at compile time.
 
-## 15. Using a custom or cloned board profile
+## 20. Using a custom or cloned board profile
 
 Boards are plain TOML files under `boards/` — copying one makes a new board
 without touching the compiler. Example: an older Nano whose bootloader needs
@@ -516,7 +793,7 @@ is documented in `docs/boards.md`. The same mechanism is how genuinely new
 families (ESP32, RP2040) are intended to arrive: profile plus runtime sources,
 with capabilities advertising only what the runtime actually implements.
 
-## 16. Inspecting the generated C
+## 21. Inspecting the generated C
 
 Two ways to see exactly what the compiler produced:
 
@@ -533,7 +810,7 @@ When something behaves unexpectedly on hardware, reading the generated C is
 the first debugging step, and `--check` is the fastest way to iterate on
 compile-time errors.
 
-## 17. What is not supported yet
+## 22. What is not supported yet
 
 The compiler rejects all of these at compile time rather than miscompiling
 them — the exact list with rationale is `docs/language-support.md`:
@@ -544,7 +821,6 @@ them — the exact list with rationale is `docs/language-support.md`:
 - `match`, `defer`, string interpolation, if-expressions;
 - threading, channels, `select`, `async`/`await` (even on capable boards —
   the runtime does not exist yet);
-- ADC/PWM/I2C/SPI and other peripherals beyond GPIO/UART/timing;
 - floating-point printing on AVR;
 - hosted stdlib modules (filesystem, networking, etc.) on MCU boards.
 
@@ -552,7 +828,7 @@ If a project needs one of these today, the honest answer is that baby-skink
 cannot do it yet — check `docs/language-support.md` for the current state,
 because this file is updated with every feature that lands.
 
-## 18. Troubleshooting
+## 23. Troubleshooting
 
 **`error: entry function 'main' was not found in local declarations`** —
 your file needs `fn main()` or `fn main() -> int` in `module main`, or you
@@ -569,7 +845,26 @@ drive pins on a real board profile.
 **`GPIO pin N is outside board ... range`** — literal pin numbers are
 validated per board; Uno pins are 0–19.
 
-**`error[B102]: ... requires capability ...`** — see §14. Pick a board that
+**`ADC channel N is outside board ... range`** — literal channels are
+validated per board: the Uno exposes 0–5, the Nano 0–7, the Mega2560 0–15.
+If the channel is right for your wiring but wrong for the profile, you are
+compiling for the wrong board.
+
+**`pin N is not PWM-capable on board ...`** — only the pins listed in the
+message can generate PWM. Pick one of them, or move the signal in hardware.
+
+**`pin N has no external interrupt on board ...`** — interrupt capture only
+works on the pins listed in the message (2 and 3 on the Uno/Nano). Other
+pins cannot generate external interrupts in hardware — no board profile
+change can fix that, because the metadata describes physical wiring.
+
+**Encoder position stays zero** — check that the encoder channels are on
+the two pins passed to `AttachQuadrature`, that the encoder outputs are
+open-collector or push-pull compatible with the 5 V logic, and that you are
+reading `Position` with either of those same pins. Common ground between
+encoder and board is required.
+
+**`error[B102]: ... requires capability ...`** — see §19. Pick a board that
 provides the capability, or remove the feature.
 
 **avrdude cannot open the port / permission denied** — check `dmesg` for the
@@ -577,14 +872,14 @@ device name (`/dev/ttyACM*` vs `/dev/ttyUSB*`), add yourself to the
 `dialout` group, and close any serial monitor holding the port.
 
 **Nano clone will not flash** — older bootloaders use 57600 baud; clone the
-profile as in §15.
+profile as in §20.
 
 **Program compiles but nothing appears on the serial monitor** — baud must
 be 115200, and remember output is CRLF-terminated. If you re-initialized the
 UART with `uart.Init`, use that rate instead.
 
 **Flash or RAM overflow at link time** — the `avr-size` enforcement is doing
-its job; reduce string/data footprint per §11, or re-check that you are not
+its job; reduce string/data footprint per §16, or re-check that you are not
 accidentally compiling hosted-library-style code.
 
 **`make check` complains about missing AST fields or stdlib symbols** —

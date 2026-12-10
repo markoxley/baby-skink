@@ -1,0 +1,36 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    examples/uno/pwm_fade.skink
+// Purpose: Example: fade the LED on PWM pin 9 up and down using mcu/pwm duty control.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Example: fade an LED on pin 9 (a PWM-capable pin on the Uno/Nano)
+// up and down by varying the duty cycle.
+module main
+
+import "mcu/pwm"
+import "mcu/timer"
+
+// main ramps the duty cycle from 0 to 255 and back forever. The fixed
+// hardware PWM frequency is high enough that the eye sees brightness,
+// not flicker.
+fn main() {
+    for {
+        for duty := 0; duty < 255; duty = duty + 1 {
+            pwm.Write(9, duty)
+            timer.DelayMs(4)
+        }
+        for duty := 255; duty > 0; duty = duty - 1 {
+            pwm.Write(9, duty)
+            timer.DelayMs(4)
+        }
+    }
+}

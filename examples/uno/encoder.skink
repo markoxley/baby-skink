@@ -1,0 +1,43 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    examples/uno/encoder.skink
+// Purpose: Example: track a quadrature motor encoder on interrupt pins 2 and 3, printing position and speed over UART.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Example: track a quadrature motor encoder whose two channels are
+// wired to pins 2 and 3 (both external interrupt pins on the Uno/Nano),
+// printing position once per second. The runtime decodes every edge of
+// both channels in interrupt context — four counts per encoder cycle —
+// so positions stay correct even while the main loop is busy.
+module main
+
+import "mcu/irq"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+// main attaches the decoder and reports the signed position. Direction
+// is encoded in the sign; if it reads backwards for your wiring, swap
+// the two pins or negate the value.
+fn main() {
+    uart.Init(9600)
+    if irq.AttachQuadrature(2, 3) != 0 {
+        io.PrintLine("encoder pins unavailable on this board")
+        return
+    }
+    last := int64(0)
+    for {
+        pos := irq.Position(2)
+        io.PrintLine("pos: " + io.Itoa64(pos) + " speed: " + io.Itoa64(pos - last) + " cps")
+        last = pos
+        timer.DelayMs(1000)
+    }
+}

@@ -1,0 +1,82 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    home/mcu/i2c.skink
+// Purpose: mcu/i2c — I2C/TWI master for baby-skink MCU targets.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// mcu/i2c — I2C (TWI) master for baby-skink MCU targets.
+//
+// The API is byte-oriented: transactions are built from Start,
+// WriteByte/ReadByte and Stop. This is deliberately primitive — it can
+// express every bus transaction without needing slice types, which the
+// baby-skink language tracer does not implement yet. Negative results
+// are bus errors or slave NACKs; after a failed Start the bus has
+// already been released with STOP.
+module i2c
+
+// Direction bits for Start.
+pub const WRITE = 0
+pub const READ = 1
+
+// Bus speed constants in Hz.
+pub const SPEED_STANDARD = 100000
+pub const SPEED_FAST = 400000
+
+// skink_i2c_init is the runtime hook configuring the TWI hardware.
+extern fn skink_i2c_init(speed_hz: int)
+// skink_i2c_start is the runtime hook issuing START plus the address.
+extern fn skink_i2c_start(addr: int, rw: int) -> int
+// skink_i2c_write_byte is the runtime hook transmitting one byte.
+extern fn skink_i2c_write_byte(b: int) -> int
+// skink_i2c_read_byte is the runtime hook receiving one byte.
+extern fn skink_i2c_read_byte(ack: int) -> int
+// skink_i2c_stop is the runtime hook issuing STOP.
+extern fn skink_i2c_stop()
+
+// Init configures the bus as master at the standard 100 kHz speed.
+pub fn Init() {
+    skink_i2c_init(SPEED_STANDARD)
+}
+
+// InitSpeed configures the bus as master at the given speed in Hz.
+pub fn InitSpeed(speed_hz: int) {
+    skink_i2c_init(speed_hz)
+}
+
+// Start issues a START condition followed by the 7-bit slave address
+// and direction bit (WRITE or READ). Returns 0 when the slave
+// acknowledged; a negative result means bus error or NACK, in which
+// case the bus has already been released.
+pub fn Start(addr: int, rw: int) -> int {
+    return skink_i2c_start(addr, rw)
+}
+
+// WriteByte transmits one byte in a write transaction. Returns 0 when
+// the slave acknowledged, negative on NACK or bus error.
+pub fn WriteByte(b: int) -> int {
+    return skink_i2c_write_byte(b)
+}
+
+// ReadByte receives one byte in a read transaction, acknowledging it
+// when ack is true. The final byte of a transaction must be read with
+// ack false so the slave releases the bus before Stop. Returns the
+// byte 0..255, or negative on bus error.
+pub fn ReadByte(ack: bool) -> int {
+    if ack {
+        return skink_i2c_read_byte(1)
+    }
+    return skink_i2c_read_byte(0)
+}
+
+// Stop ends the transaction, releasing the bus.
+pub fn Stop() {
+    skink_i2c_stop()
+}

@@ -1,0 +1,42 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/language/interrupts_all.skink
+// Purpose: AVR-only positive fixture: exercises the mcu/irq module (edge capture, timestamps, quadrature decoding) so the harness can verify warning-free cross-compilation and ISR linkage.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Positive fixture: uses every irq entry point so cross-compilation
+// exercises the complete interrupt driver. AVR-only: the host target
+// rejects peripheral imports.
+module main
+
+import "mcu/irq"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+// main attaches both plain edge capture and a quadrature pair, then
+// polls the captured state once. On the Uno this uses both interrupt
+// pins; nothing here requires attached hardware to compile.
+fn main() {
+    uart.Init(9600)
+    if irq.AttachQuadrature(2, 3) == 0 {
+        io.PrintLine(io.Itoa64(irq.Position(2)))
+        io.PrintLine(io.Itoa64(irq.Count(3)))
+        io.PrintLine(io.Itoa64(irq.LastMicros(2)))
+        timer.DelayMs(1)
+        irq.Detach(2)
+        irq.Detach(3)
+    }
+    if irq.Attach(2, irq.EDGE_CHANGE) == 0 {
+        io.PrintLine(io.Itoa64(irq.Count(2)))
+        irq.Detach(2)
+    }
+}

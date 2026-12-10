@@ -311,6 +311,27 @@ fn __run_emit_c_test_TestEmitPrintShapes() {
 fn __run_emit_c_test_TestEmitPrintFloatDiagnostic() {
     emit_c_test.TestEmitPrintFloatDiagnostic()
 }
+fn __run_emit_c_test_TestEmitPeripheralModuleEmission() {
+    emit_c_test.TestEmitPeripheralModuleEmission()
+}
+fn __run_emit_c_test_TestEmitADCPWMValidation() {
+    emit_c_test.TestEmitADCPWMValidation()
+}
+fn __run_emit_c_test_TestEmitDiscardStatement() {
+    emit_c_test.TestEmitDiscardStatement()
+}
+fn __run_emit_c_test_TestInternalPeripheralValidation() {
+    emit_c_test.TestInternalPeripheralValidation()
+}
+fn __run_emit_c_test_TestEmitIrqValidation() {
+    emit_c_test.TestEmitIrqValidation()
+}
+fn __run_emit_c_test_TestEmitIrqModuleEmission() {
+    emit_c_test.TestEmitIrqModuleEmission()
+}
+fn __run_emit_c_test_TestInternalIrqValidation() {
+    emit_c_test.TestInternalIrqValidation()
+}
 fn __run_frontend_test_TestLoadValidLanguageFixture() {
     frontend_test.TestLoadValidLanguageFixture()
 }
@@ -1367,6 +1388,76 @@ fn main() -> int {
             results = append(results, "FAIL emit_c_test.TestEmitPrintFloatDiagnostic")
         } else {
             results = append(results, "PASS emit_c_test.TestEmitPrintFloatDiagnostic")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitPeripheralModuleEmission)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitPeripheralModuleEmission")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitPeripheralModuleEmission")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitADCPWMValidation)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitADCPWMValidation")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitADCPWMValidation")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitDiscardStatement)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitDiscardStatement")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitDiscardStatement")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalPeripheralValidation)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalPeripheralValidation")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalPeripheralValidation")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitIrqValidation)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitIrqValidation")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitIrqValidation")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestEmitIrqModuleEmission)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestEmitIrqModuleEmission")
+        } else {
+            results = append(results, "PASS emit_c_test.TestEmitIrqModuleEmission")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_emit_c_test_TestInternalIrqValidation)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL emit_c_test.TestInternalIrqValidation")
+        } else {
+            results = append(results, "PASS emit_c_test.TestInternalIrqValidation")
         }
     }
     {

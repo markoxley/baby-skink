@@ -42,6 +42,10 @@ gpio_count = 20
 digital_pin_count = 14
 analog_pin_count = 6
 onboard_led_pin = 13
+adc_channels = 6
+spi_count = 1
+i2c_count = 1
+pwm_pins = [3, 5, 6, 9, 10, 11]
 
 [toolchain]
 cc = "avr-gcc"
@@ -95,6 +99,41 @@ After linking, constrained boards are checked with the target size tool:
 `text + data` must fit in `resources.flash_bytes`, and `data + bss` must fit
 in `resources.ram_bytes`. Stack and heap budgets are profile metadata for now;
 they are not yet subtracted from the RAM result.
+
+## Peripheral metadata
+
+The `[peripherals]` table is the compile-time contract for hardware access.
+Each `mcu/*` module import is gated on the matching metadata: a board that
+does not advertise a peripheral rejects the import with a compile-time
+error, so firmware can never be miscompiled for hardware that is not there.
+
+Keys consumed by the compiler today:
+
+- `gpio_count`: number of logical GPIO pins, indexing `mcu/gpio` validation.
+  Literal pins outside `0..gpio_count-1` are compile errors.
+- `uart_count`: nonzero enables `mcu/uart`.
+- `adc_channels`: number of ADC mux channels, indexing `mcu/adc` validation.
+  Literal channels outside `0..adc_channels-1` are compile errors. Note this
+  is genuinely board-specific: the Uno exposes 6 channels while the Nano —
+  the same MCU — exposes all 8.
+- `i2c_count`, `spi_count`: nonzero enable `mcu/i2c` / `mcu/spi`.
+- `pwm_pins`: array of PWM-capable logical pin numbers. A non-empty array
+  enables `mcu/pwm`, and literal pins are validated against the table rather
+  than a range, because PWM pins are non-contiguous (Uno: 3, 5, 6, 9, 10,
+  11; Mega2560: 2-13 plus 44-46).
+- `external_interrupts`: array of logical pin numbers wired to the MCU's
+  INTn external-interrupt lines. A non-empty array enables `mcu/irq`, and
+  literal pins are validated against the table. Note this is a board-level
+  wiring fact, not just an MCU fact: the ATmega2560 has eight INT lines but
+  the Arduino Mega only exposes six of them on header pins.
+- `onboard_led_pin`: logical pin of the board LED, configured as an output
+  during board initialization.
+
+Additional keys (e.g. `digital_pins`, `analog_pins`) may be present for
+documentation and future use; unknown keys are not errors.
+Peripheral metadata declares presence only — the runtime drivers must exist
+for the board's architecture, which is why the AVR runtime sources list the
+driver translation units explicitly.
 
 ## Capabilities
 

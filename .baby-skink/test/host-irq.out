@@ -1,0 +1,1 @@
+tests/compilefail/host_irq.skink:18:1: error: import "mcu/irq" is not supported on board 'host' (no external interrupt metadata)
