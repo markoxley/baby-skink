@@ -1240,6 +1240,26 @@ if test -x sim/simrunner; then
             cat ".baby-skink/test/sim-$name.out" >&2 || true
         fi
     done
+    # a board without [simulator] metadata must refuse cleanly rather
+    # than crashing or silently doing nothing
+    if ./baby-skink --board host -o .baby-skink/test/simhost --simulate examples/common/hello.skink >.baby-skink/test/simhost.out 2>&1; then
+        bad "host board refuses simulation with a clear diagnostic"
+    elif grep -q "has no \[simulator\] section" .baby-skink/test/simhost.out; then
+        ok "host board refuses simulation with a clear diagnostic"
+    else
+        bad "host board refuses simulation with a clear diagnostic"
+    fi
+
+    # Cross-MCU check: the encoder test also exercises the Mega2560's
+    # different external-interrupt pin mapping (pins 2/3 are INT4/INT5
+    # there, not INT0/INT1), so it is the highest-value sim test to run
+    # on both MCUs.
+    if ./baby-skink --board mega2560 -o .baby-skink/test/sim-encoder-mega --simulate --sim-script tests/sim/encoder.sim.toml examples/uno/encoder.skink >.baby-skink/test/sim-encoder-mega.out 2>&1; then
+        ok "sim encoder on mega2560"
+    else
+        bad "sim encoder on mega2560"
+        cat .baby-skink/test/sim-encoder-mega.out >&2 || true
+    fi
 else
     echo "ok sim scripted tests skipped (simrunner not built; run 'make sim')"
 fi

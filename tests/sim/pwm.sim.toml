@@ -1,0 +1,30 @@
+# Copyright 2026 Mark Oxley. All rights reserved.
+#
+# Project: baby-skink — MCU-targeting Skink compiler.
+#          Reuses the canonical Skink frontend, emits portable C99, and
+#          links through each board's direct vendor toolchain.
+#
+# File:    tests/sim/pwm.sim.toml
+# Purpose: Simulation test script: PWM waveform count and stop evidence.
+# Author:  Mark Oxley
+# Created: 2026
+#
+# SPDX-License-Identifier: MIT
+#
+# See the LICENSE file in the repository root for the full license text.
+# PWM waveform evidence: half-duty PWM on pin 6 for 20 ms produces a
+# deterministic number of rising edges (20 in the 25 ms window at the
+# 1024 us fast-PWM period), and edges stop after pwm.Write(pin, 0).
+# The count is exact because virtual time is deterministic; if the
+# timer configuration or delay implementation ever changes, this test
+# is SUPPOSED to break and demand a conscious review.
+[meta]
+firmware = "tests/sim/pwm.skink"
+timeout_ms = 40
+
+[[expect]]
+pin = 6
+count = 20
+
+[[expect]]
+uart_contains = "pwm done"

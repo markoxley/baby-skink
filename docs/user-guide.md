@@ -115,7 +115,8 @@ monitor) when trying the serial examples.
 ## 3. Command-line reference
 
 ```text
-baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <dev>] <file.skink>
+baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <dev>]
+           [--simulate] [--sim-script <file>] [--sim-runfor <ms>] <file.skink>
 baby-skink --list-boards
 baby-skink --board-info <name>
 baby-skink --list-caps <name>
@@ -137,6 +138,12 @@ baby-skink --list-caps <name>
   command (avrdude for Arduino boards).
 - `--port <dev>` — serial device for `--flash`, overriding the profile's
   default port.
+- `--simulate` — after a successful build, execute the artifact in the
+  simavr-backed simulator instead of flashing. See §23.
+- `--sim-script <file>` — run the simulation under a TOML stimulus/
+  expectation script (test mode); without it, simulation is interactive.
+- `--sim-runfor <ms>` — virtual-time budget for interactive simulation
+  (default 10000 ms; scripted tests derive their budget from the script).
 - `--list-boards` — list every discovered board profile.
 - `--board-info <name>` — show key facts about one board.
 - `--list-caps <name>` — show the board's capability flags, which decide

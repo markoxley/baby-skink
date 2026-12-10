@@ -1,0 +1,35 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/sim/pwm.skink
+// Purpose: Simulation fixture firmware: PWM generation then stop, for
+//          waveform evidence tests.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Fixture: run PWM at half duty on pin 6 for 20 ms, then stop. The
+// simulation log shows the waveform period (1024 us exactly for timer0
+// fast PWM at 16 MHz/64/256) and that stopping really stops the edges.
+module main
+
+import "mcu/pwm"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+fn main() {
+    uart.Init(9600)
+    pwm.Write(6, 128)
+    timer.DelayMs(20)
+    pwm.Write(6, 0)
+    io.PrintLine("pwm done")
+    for {
+        timer.DelayMs(1000)
+    }
+}

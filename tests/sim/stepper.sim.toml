@@ -1,0 +1,28 @@
+# Copyright 2026 Mark Oxley. All rights reserved.
+#
+# Project: baby-skink — MCU-targeting Skink compiler.
+#          Reuses the canonical Skink frontend, emits portable C99, and
+#          links through each board's direct vendor toolchain.
+#
+# File:    tests/sim/stepper.sim.toml
+# Purpose: Simulation test script: step-pulse counting evidence for bit-banged stepper control.
+# Author:  Mark Oxley
+# Created: 2026
+#
+# SPDX-License-Identifier: MIT
+#
+# See the LICENSE file in the repository root for the full license text.
+# Step-pulse evidence: 200 bit-banged steps at 1 kHz must produce
+# exactly 200 rising edges on the step pin. This is the evidence class
+# for verifying stepper timing in simulation — the pulses exist in the
+# event log even though nothing about them is printed.
+[meta]
+firmware = "tests/sim/stepper.skink"
+timeout_ms = 600
+
+[[expect]]
+pin = 9
+count = 200
+
+[[expect]]
+uart_contains = "steps done"

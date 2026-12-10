@@ -131,6 +131,14 @@ Keys consumed by the compiler today:
 
 Additional keys (e.g. `digital_pins`, `analog_pins`) may be present for
 documentation and future use; unknown keys are not errors.
+
+### `[simulator]`
+
+- `core`: the simavr core name (e.g. `atmega328p`) used when executing the
+  board's firmware under `--simulate`. Without this section the board
+  cannot be simulated and `--simulate` fails with a clear diagnostic. The
+  simulation clock is taken from `resources.cpu_hz` — the two must agree
+  or all timing evidence is meaningless.
 Peripheral metadata declares presence only — the runtime drivers must exist
 for the board's architecture, which is why the AVR runtime sources list the
 driver translation units explicitly.

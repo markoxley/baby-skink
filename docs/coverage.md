@@ -34,9 +34,10 @@ Current production-file line coverage (2026-12-10 measurement):
 | file | line coverage |
 | --- | --- |
 | `pkg/board.skink` | 100% (154/154) |
-| `pkg/boardtoml.skink` | 100% (278/278) |
+| `pkg/boardtoml.skink` | 99.7% (314/315) |
 | `pkg/diagnostics.skink` | 100% (8/8) |
 | `pkg/frontend.skink` | 100% (10/10) |
+| `pkg/simrun.skink` | 100% (177/177) |
 | `pkg/toolchain.skink` | 100% (48/48) |
 | `pkg/emit_c.skink` | 99.8% (2177/2181) |
 | `pkg/babyhome.skink` | 90.9% (20/22) |
@@ -56,16 +57,30 @@ test harness itself, neither of which is a product gap.
 
 The AVR drivers (`avr_gpio.c`, `avr_uart.c`, `avr_time.c`, `avr_adc.c`,
 `avr_pwm.c`, `avr_i2c.c`, `avr_spi.c`, `avr_irq.c`) cannot execute on the host and so
-carry no line-coverage measurement. Their test evidence today is
-warning-free `-Wall -Wextra -Werror` cross-compilation for both ATmega328P
-and ATmega2560 in the harness — every driver linked into one image — plus
-register-level review against the datasheets. Executable coverage requires
-the planned simavr-backed simulator harness, which is roadmap work.
+carry no gcov-style line-coverage measurement. Their test evidence is now
+three-layered:
 
-## The six intentional uncovered lines
+1. warning-free `-Wall -Wextra -Werror` cross-compilation for both
+   ATmega328P and ATmega2560 in the harness — every driver linked into
+   one image — plus register-level review against the datasheets;
+2. behavioral execution evidence through the simavr-backed simulator
+   (`docs/simulator.md`): the `tests/sim/` scripted tests execute real
+   compiled firmware and verify UART protocol bytes, external-interrupt
+   capture and debounce timing, quadrature decode direction and count
+   (on BOTH the 328P and the 2560, exercising their different interrupt
+   pin mappings), ADC conversion against the 5V reference, PWM waveform
+   period/start/stop, reactive trigger/echo patterns, and digital pin
+   timing — all exact, because virtual time is deterministic;
+3. for the I2C/SPI bus drivers, compile-time and review evidence only:
+   simavr models the buses but no peripheral devices are attached, so
+   meaningful behavioral testing of `avr_i2c.c`/`avr_spi.c` still
+   requires hardware-in-loop.
 
-Exactly six production lines are uncovered (four in the emitter plus
-the two readlink-cleanup lines), and each is intentional:
+## The seven intentional uncovered lines
+
+Exactly seven production lines are uncovered (four in the emitter, the
+two readlink-cleanup lines, and one unreachable trailing return), and
+each is intentional:
 
 1. `pkg/babyhome.skink:44-45` — the `readlink("/proc/self/exe")` failure
    cleanup. There is no portable way to make readlink of the process's own
@@ -84,6 +99,10 @@ the two readlink-cleanup lines), and each is intentional:
    declarations. A tuple element whose type fails lowering is diagnosed by
    `tupleCTypeFromChecker` before destructuring begins; the skip only
    prevents cascade output if corrupted metadata ever reaches the emitter.
+5. `pkg/boardtoml.skink:553` — the trailing `return n` in `ArrayCount`
+   after the unbounded `for` loop. The loop can only exit through the
+   inner `return n` once entries stop appearing, so the trailing return
+   exists purely because Skink requires a return on every path.
 
 ## Intentional uncovered paths in pkg/emit_c.skink
 

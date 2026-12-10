@@ -141,12 +141,12 @@ make sim         # build the optional simavr-backed simulation runner
 
 Current state of the test suite:
 
-- **128 compiler unit tests**, all passing;
-- **166+ end-to-end harness checks**, all passing — including real
+- **134 compiler unit tests**, all passing;
+- **171 end-to-end harness checks**, all passing — including real
   cross-compiles of the Uno and Mega2560 blink/serial examples plus ELF/HEX
   artifact inspection when avr-gcc is installed (skipped cleanly otherwise);
 - **533 runtime C ABI checks**, all passing;
-- production line coverage of **100%** in five of seven compiler packages,
+- production line coverage of **100%** in five of eight compiler packages,
   **99.8%** in the C emitter, and **100%** lines in the C runtime core;
   the handful of uncovered lines are documented as intentional in
   `docs/coverage.md`.

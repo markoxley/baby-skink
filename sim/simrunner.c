@@ -495,10 +495,13 @@ int main(int argc, char *argv[]) {
         if (irq) avr_irq_register_notify(irq, pin_watch_hook, (void *)(intptr_t)pin);
     }
 
+    int saved_stdin_fl = -1;
     if (interactive) {
-        /* non-blocking stdin for interactive UART injection */
-        int fl = fcntl(STDIN_FILENO, F_GETFL, 0);
-        fcntl(STDIN_FILENO, F_SETFL, fl | O_NONBLOCK);
+        /* non-blocking stdin for interactive UART injection; the original
+         * flags are restored on exit because the shell shares this fd and
+         * would otherwise inherit non-blocking reads */
+        saved_stdin_fl = fcntl(STDIN_FILENO, F_GETFL, 0);
+        fcntl(STDIN_FILENO, F_SETFL, saved_stdin_fl | O_NONBLOCK);
     }
 
     signal(SIGINT, on_sigint);
@@ -552,5 +555,7 @@ int main(int argc, char *argv[]) {
     log_event("done %lu", (unsigned long)now_us());
     avr_terminate(g_avr);
     if (g_log) fclose(g_log);
+    if (saved_stdin_fl >= 0)
+        fcntl(STDIN_FILENO, F_SETFL, saved_stdin_fl);
     return 0;
 }

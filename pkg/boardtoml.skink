@@ -159,7 +159,9 @@ pub fn ParseIntText(s: string) -> int {
 }
 
 // unescapeString processes the minimal escape set inside a double-quoted
-// TOML basic string: \" \\ \n \t. Other backslash sequences are kept as-is.
+// TOML basic string: \" \\ \n \r \t. Other backslash sequences are kept as-is.
+// (\r matters because AVR firmware conventionally prints CRLF line endings,
+// so exact-match simulation expectations must be able to express it.)
 fn unescapeString(body: string) -> string {
     out := ""
     n := str.Len(body)
@@ -170,6 +172,8 @@ fn unescapeString(body: string) -> string {
             nc := body[i + 1]
             if nc == 110 { // 'n'
                 out = str.Concat(out, "\n")
+            } else if nc == 114 { // 'r'
+                out = str.Concat(out, "\r")
             } else if nc == 116 { // 't'
                 out = str.Concat(out, "\t")
             } else if nc == 34 { // '"'
