@@ -127,6 +127,9 @@ pub fn TestInternalPathHelpers() {
     testing.AssertEqualString("/opt/baby", babyhome.dirOf("/opt/baby/baby-skink"), "nested executable drops basename")
 
     testing.AssertEqualString("/opt/baby", babyhome.rootFrom("/opt/baby/baby-skink", []string{}), "resolved executable path is authoritative")
+    testing.AssertEqualString("/opt/baby", babyhome.rootFrom("/opt/baby/bin/baby-skink", []string{}), "installed bin layout uses the prefix resource root")
+    testing.AssertEqualString("/opt/baby", babyhome.rootFrom("", []string{"/opt/baby/bin/baby-skink"}), "argv fallback recognizes the installed bin layout")
+    testing.AssertEqualString(".", babyhome.rootFrom("", []string{"bin/baby-skink"}), "relative installed bin layout resolves the current prefix")
     testing.AssertEqualString("tools/baby-skink", babyhome.rootFrom("", []string{"tools/baby-skink/baby-skink"}), "slash-bearing argv zero is fallback")
     testing.AssertEqualString(".", babyhome.rootFrom("", []string{"baby-skink"}), "bare argv zero falls back to current directory")
     testing.AssertEqualString(".", babyhome.rootFrom("", []string{}), "missing argv falls back to current directory")

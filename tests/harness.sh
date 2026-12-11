@@ -42,6 +42,16 @@ bad() {
     fail=$((fail + 1))
 }
 
+# sha256_file abstracts the Linux/macOS checksum-tool difference for test
+# fixture generation. Arguments are files to hash.
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$@"
+    else
+        shasum -a 256 "$@"
+    fi
+}
+
 # run_host_test compiles a Skink program for the host board, runs the
 # resulting binary, and compares stdout byte-for-byte with the expected text.
 # Arguments are: test label, source path, output basename, expected stdout.
@@ -139,6 +149,15 @@ if ./baby-skink --list-caps uno >.baby-skink/test/uno-caps.out && \
 else
     bad "uno inherited capabilities are exact"
     cat .baby-skink/test/uno-caps.out >&2 || true
+fi
+
+if ./baby-skink --version >.baby-skink/test/version.out && \
+   ./baby-skink -version >.baby-skink/test/version-single-dash.out && \
+   cmp -s .baby-skink/test/version.out .baby-skink/test/version-single-dash.out && \
+   printf 'baby-skink %s\n' "$(cat version.txt)" | cmp -s - .baby-skink/test/version.out; then
+    ok "compiled-in version matches version.txt through both spellings"
+else
+    bad "compiled-in version matches version.txt through both spellings"
 fi
 
 # ---- command-line error surface --------------------------------------
@@ -1262,6 +1281,134 @@ if test -x sim/simrunner; then
     fi
 else
     echo "ok sim scripted tests skipped (simrunner not built; run 'make sim')"
+fi
+
+# ---- release packaging and offline installation ------------------------
+# Package without publishing, install from the local archive, and execute a
+# host program produced by the installed compiler. This exercises the real
+# release layout (<prefix>/bin plus resource directories), not the source
+# tree's incidental paths.
+version="$(cat version.txt)"
+case "$(uname -s)" in Linux) rel_os=linux ;; Darwin) rel_os=darwin ;; *) rel_os=unknown ;; esac
+case "$(uname -m)" in x86_64|amd64) rel_arch=x86_64 ;; aarch64|arm64) rel_arch=arm64 ;; *) rel_arch=unknown ;; esac
+archive=".baby-skink/test/dist/baby-skink-${version}-${rel_os}-${rel_arch}.tar.gz"
+if bash release.sh --no-publish --no-bump --skip-tests --output-dir .baby-skink/test/dist >.baby-skink/test/release.log 2>&1 && \
+   test -f "$archive" && test -f "${archive}.sha256" && \
+   tar -tzf "$archive" | grep 'sim/simrunner.c' >/dev/null && \
+   ! tar -tzf "$archive" | grep 'simavr-src' >/dev/null; then
+    ok "release archive contains a complete self-contained installation"
+else
+    bad "release archive contains a complete self-contained installation"
+    cat .baby-skink/test/release.log >&2 || true
+fi
+
+install_root=".baby-skink/test/install-root"
+if bash install.sh --archive "$archive" --prefix "$install_root" --no-shell-rc --no-deps >.baby-skink/test/install.log 2>&1 && \
+   env -u BABY_SKINK_HOME "${install_root}/bin/baby-skink" --version | grep -Fx "baby-skink $version" >/dev/null && \
+   test -f "${install_root}/runtime/core/host.c" && test -f "${install_root}/sim/build.sh"; then
+    ok "offline installer produces a working bin-prefix installation"
+else
+    bad "offline installer produces a working bin-prefix installation"
+    cat .baby-skink/test/install.log >&2 || true
+fi
+
+# Upgrades must remove files that no longer belong to the release instead
+# of merging new resources over stale ones.
+stale_ready=0
+if test -d "${install_root}/boards"; then
+    printf 'stale = true\n' > "${install_root}/boards/stale.toml"
+    stale_ready=1
+fi
+if test "$stale_ready" -eq 1 && \
+   bash install.sh --archive "$archive" --prefix "$install_root" --no-shell-rc --no-deps >.baby-skink/test/reinstall.log 2>&1 && \
+   test ! -e "${install_root}/boards/stale.toml"; then
+    ok "reinstall replaces resource trees without leaving stale files"
+else
+    bad "reinstall replaces resource trees without leaving stale files"
+fi
+
+# Options with mandatory values must fail as usage errors rather than shell
+# unbound-variable crashes.
+if ! bash install.sh --prefix >.baby-skink/test/missing-value-install.log 2>&1 && \
+   ! bash release.sh --output-dir >.baby-skink/test/missing-value-release.log 2>&1 && \
+   grep -Fq -- '--prefix requires a value' .baby-skink/test/missing-value-install.log && \
+   grep -Fq -- '--output-dir requires a value' .baby-skink/test/missing-value-release.log; then
+    ok "release and installer diagnose missing option values"
+else
+    bad "release and installer diagnose missing option values"
+fi
+
+# A modified archive must be rejected before any installation takes place.
+tampered_archive="${archive%.tar.gz}-tampered.tar.gz"
+if test -f "$archive" && test -f "${archive}.sha256"; then
+    cp "$archive" "$tampered_archive"
+    sed "s|$(basename "$archive")|$(basename "$tampered_archive")|" "${archive}.sha256" > "${tampered_archive}.sha256"
+    printf 'X' | dd of="$tampered_archive" bs=1 seek=20 conv=notrunc >/dev/null 2>&1
+    if bash install.sh --archive "$tampered_archive" --prefix .baby-skink/test/tampered-root --no-shell-rc --no-deps >.baby-skink/test/tampered.log 2>&1; then
+        bad "installer rejects an archive whose checksum does not match"
+    else
+        ok "installer rejects an archive whose checksum does not match"
+    fi
+else
+    bad "installer rejects an archive whose checksum does not match"
+fi
+
+# A checksum file that verifies some other co-located file but never names
+# the archive is not evidence of archive integrity. This regression guards
+# against accepting a partially valid multi-line checksum file.
+foreign_archive=".baby-skink/test/foreign.tar.gz"
+if test -f "$archive"; then
+    cp "$archive" "$foreign_archive"
+    printf 'not the archive\n' > .baby-skink/test/foreign-payload
+    (cd .baby-skink/test && sha256_file foreign-payload > foreign.tar.gz.sha256)
+    if bash install.sh --archive "$foreign_archive" --prefix .baby-skink/test/foreign-root --no-shell-rc --no-deps >.baby-skink/test/foreign.log 2>&1; then
+        bad "installer rejects checksum files that omit the archive"
+    else
+        ok "installer rejects checksum files that omit the archive"
+    fi
+else
+    bad "installer rejects checksum files that omit the archive"
+fi
+
+# A correctly checksummed archive is still untrusted structurally: link
+# members could escape the installation root and must be rejected.
+unsafe_root=".baby-skink/test/unsafe-archive-root"
+unsafe_archive=".baby-skink/test/unsafe.tar.gz"
+rm -rf "$unsafe_root"
+mkdir -p "$unsafe_root"
+ln -s /etc "${unsafe_root}/link"
+tar -czf "$unsafe_archive" -C "$unsafe_root" .
+(cd .baby-skink/test && sha256_file unsafe.tar.gz > unsafe.tar.gz.sha256)
+if bash install.sh --archive "$unsafe_archive" --prefix .baby-skink/test/unsafe-root --no-shell-rc --no-deps >.baby-skink/test/unsafe.log 2>&1; then
+    bad "installer rejects archives containing link members"
+else
+    ok "installer rejects archives containing link members"
+fi
+
+# Prefix safety is not an exact-string convenience check: a slash-suffixed
+# home directory must normalize to HOME and be rejected before any resource
+# replacement. The fake HOME carries a sentinel so a regression cannot damage
+# the real home directory. The root-directory branch is not exercised here:
+# a regression would be destructive if the harness were run as root.
+fake_home="$root/.baby-skink/test/fake-home"
+mkdir -p "$fake_home/boards"
+printf 'sentinel\n' > "$fake_home/boards/keep.txt"
+home_rejected=1
+if test ! -f "$archive"; then
+    bad "installer rejects slash-normalized home prefixes"
+else
+    if env HOME="$fake_home" bash install.sh --archive "$archive" --prefix "${fake_home}/" --no-shell-rc --no-deps >.baby-skink/test/prefix-home.log 2>&1; then
+        home_rejected=0
+    fi
+    unsafe_rejected=1
+    if bash install.sh --archive "$archive" --prefix '.baby-skink/test/bad"prefix' --no-shell-rc --no-deps >.baby-skink/test/prefix-unsafe.log 2>&1; then
+        unsafe_rejected=0
+    fi
+    if test "$home_rejected" -eq 1 && test "$unsafe_rejected" -eq 1 && grep -Fx sentinel "$fake_home/boards/keep.txt" >/dev/null; then
+        ok "installer rejects slash-normalized home and shell-unsafe prefixes"
+    else
+        bad "installer rejects slash-normalized home and shell-unsafe prefixes"
+    fi
 fi
 
 # ---- summary -----------------------------------------------------------

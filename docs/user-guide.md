@@ -35,10 +35,37 @@ Contents:
 
 ## 1. Getting set up
 
-### Build the compiler
+### Install a released compiler
 
-baby-skink is self-hosted: you need the canonical Skink compiler to build it.
-From the `tools/baby-skink` directory:
+The easiest installation is the release installer on Linux or macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/markoxley/baby-skink/main/install.sh | bash
+```
+
+It downloads the latest release for your platform, verifies its SHA-256,
+and installs into `~/.local/baby-skink` with `bin/baby-skink` on your PATH
+and `BABY_SKINK_HOME` pointing at the bundled resources. The compiler,
+boards, overlay modules, runtime sources, simulator sources, examples, and
+documentation are versioned and replaced together on upgrades. After
+restarting your shell:
+
+```bash
+baby-skink --version
+baby-skink --list-boards
+```
+
+Use `--prefix /other/path`, `--no-shell-rc`, or `--no-deps` to customize the
+installation. Choose a dedicated prefix: the installer replaces its resource
+directories wholesale and rejects the filesystem root, your home directory,
+and `.`/`..` before installation. `install.sh --archive <file.tar.gz>`
+performs an offline install from a downloaded release and its adjacent
+`.sha256` file.
+
+### Build the compiler from source
+
+You only need the canonical Skink compiler when building baby-skink itself,
+not when using a released binary. From the `tools/baby-skink` directory:
 
 ```bash
 make
@@ -120,6 +147,7 @@ baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <d
 baby-skink --list-boards
 baby-skink --board-info <name>
 baby-skink --list-caps <name>
+baby-skink --version
 ```
 
 - `--board <name>` — target board. Use the canonical path form
@@ -144,6 +172,7 @@ baby-skink --list-caps <name>
   expectation script (test mode); without it, simulation is interactive.
 - `--sim-runfor <ms>` — virtual-time budget for interactive simulation
   (default 10000 ms; scripted tests derive their budget from the script).
+- `--version` / `-version` / `-v` — print the release version compiled into the binary.
 - `--list-boards` — list every discovered board profile.
 - `--board-info <name>` — show key facts about one board.
 - `--list-caps <name>` — show the board's capability flags, which decide
@@ -847,8 +876,9 @@ baby-skink --board uno --simulate examples/uno/serial_hello.skink
 
 UART output streams live on your terminal and keystrokes are injected into
 the firmware's UART RX. `--sim-runfor <ms>` bounds the virtual execution
-time (default 10000). One-time setup is `make sim`, which fetches and
-builds simavr at a pinned commit; everything else in baby-skink works
+time (default 10000). One-time setup is `make sim` in a source checkout or
+`bash "$BABY_SKINK_HOME/sim/build.sh"` in a release installation; both fetch
+and build simavr at a pinned commit. Everything else in baby-skink works
 without it.
 
 Test mode adds scripted hardware stimulation and expectations:

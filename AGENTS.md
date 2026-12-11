@@ -14,6 +14,17 @@ data-driven through TOML profiles under `boards/`.
 - `bash tests/runtime.sh` — host C runtime ABI tests.
 - `bash tests/harness.sh` — full end-to-end harness (host runs, AVR artifacts,
   compile-fail fixtures). AVR tests skip cleanly when avr-gcc is absent.
+- `make package` — test and build the current version under `dist/`
+  without bumping, committing, or publishing. For a fast packaging-only iteration use
+  `bash release.sh --no-publish --no-bump --skip-tests`.
+- `make release` — bump `version.txt`/`pkg/version.skink`, run the full
+  suite, commit the version and binary, and publish the archive through
+  `gh`. Publishing requires a clean tracked/untracked source tree (ignored
+  build outputs excepted) because resource directories are packaged
+  wholesale; never run it merely to test packaging.
+- `bash install.sh --archive <archive> --prefix <tmp> --no-shell-rc --no-deps`
+  installs a local package for verification. The harness exercises this
+  complete offline round trip, including an installed host compilation.
 - `make coverage` — instrumented coverage measurement. **Slow: the canonical
   compiler instruments the full checker/emitter dependency graph, expect
   15+ minutes.** Never run coverage concurrently with any other test/build
@@ -88,6 +99,21 @@ data-driven through TOML profiles under `boards/`.
   no-op and skews the whole decode.
 - `avr_io_getirq` (not `avr_ioctl`) returns irq pointers; the numeric
   constants are ioctl selectors.
+
+## Release/install layout
+
+- Development binaries resolve resources beside the executable. Installed
+  binaries in `<prefix>/bin` deliberately resolve the parent `<prefix>`;
+  preserve both cases in `pkg/babyhome.skink` when changing lookup logic.
+- Release archives contain the binary, `boards/`, `home/`, `runtime/`,
+  simulator sources, examples, and docs. Never package `sim/simavr-src/`.
+  The canonical Skink compiler is a build-time dependency, not an installed
+  runtime dependency.
+- `install.sh` replaces resource directories wholesale on upgrades so old
+  files cannot skew against a new binary. It requires SHA-256 verification
+  unless the caller explicitly passes `--allow-unverified`. Verification must
+  match the checksum entry for the archive's exact basename — accepting any
+  valid line in a multi-entry checksum file proves nothing about the archive.
 
 ## Gotchas
 

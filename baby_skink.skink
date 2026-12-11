@@ -27,6 +27,7 @@ import "pkg/frontend"
 import "pkg/emit_c"
 import "pkg/toolchain"
 import "pkg/simrun"
+import "pkg/version"
 
 // usage prints the command-line synopsis and returns a non-zero exit
 // status suitable for use as the program exit code.
@@ -35,6 +36,7 @@ fn usage() -> int {
     println("       baby-skink --list-boards")
     println("       baby-skink --board-info <name>")
     println("       baby-skink --list-caps <name>")
+    println("       baby-skink --version")
     return 1
 }
 
@@ -294,6 +296,7 @@ fn main() -> int {
     emitC := false
     checkOnly := false
     listBoards := false
+    showVersion := false
     flash := false
     port := ""
     infoBoard := ""
@@ -333,6 +336,8 @@ fn main() -> int {
             port = raw[i]
         } else if a == "-h" || a == "--help" || a == "help" {
             return usage()
+        } else if a == "-v" || a == "-version" || a == "--version" {
+            showVersion = true
         } else if a == "--list-boards" || a == "-list-boards" {
             listBoards = true
         } else if a == "--board-info" && i + 1 < len(raw) {
@@ -346,6 +351,10 @@ fn main() -> int {
         }
     }
 
+    if showVersion {
+        println("baby-skink " + version.Version)
+        return 0
+    }
     if listBoards {
         names := board.Boards()
         for i := 0; i < len(names); i = i + 1 {

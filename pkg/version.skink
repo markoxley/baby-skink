@@ -1,0 +1,20 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/version.skink
+// Purpose: Single in-binary source of truth for the baby-skink release
+//          version. release.sh keeps this constant synchronized with
+//          version.txt before building release artifacts.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+module version
+
+// Version is the semantic release version reported by --version.
+pub const Version = "0.1.0"

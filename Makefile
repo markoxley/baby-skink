@@ -27,7 +27,7 @@ SKINK_ROOT ?= /home/mark/Projects/skink-lang/skink
 # relinking of the compiler binary because they are not imported by it.
 PKG_SRC := $(filter-out pkg/%_test.skink,$(wildcard pkg/*.skink))
 
-.PHONY: all check test unit coverage sim clean
+.PHONY: all check test unit coverage sim package release clean
 
 # Default target: build the baby-skink compiler binary.
 all: baby-skink
@@ -50,6 +50,14 @@ unit:
 # it, so this target is strictly opt-in.
 sim:
 	bash sim/build.sh
+
+# Package the current version locally without bumping or publishing it.
+package:
+	bash release.sh --no-publish --no-bump
+
+# Bump the patch version, run the full suite, and publish a GitHub release.
+release:
+	bash release.sh
 
 # Run compiler-package unit suites with Skink coverage instrumentation and
 # runtime ABI tests with gcov instrumentation, writing reports under

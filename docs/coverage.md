@@ -29,7 +29,7 @@ The compiler LCOV report covers production `pkg/*.skink` files, the test
 files themselves, and the canonical frontend dependencies in
 `../../skink/std/`. Only the production files are meaningful quality gates.
 
-Current production-file line coverage (2026-12-10 measurement):
+Current production-file line coverage (2026-12-11 measurement):
 
 | file | line coverage |
 | --- | --- |
@@ -40,7 +40,11 @@ Current production-file line coverage (2026-12-10 measurement):
 | `pkg/simrun.skink` | 100% (177/177) |
 | `pkg/toolchain.skink` | 100% (48/48) |
 | `pkg/emit_c.skink` | 99.8% (2177/2181) |
-| `pkg/babyhome.skink` | 90.9% (20/22) |
+| `pkg/babyhome.skink` | 93.8% (30/32) |
+
+`pkg/version.skink` is also production code, but it contains only one
+compile-time constant declaration and therefore produces no executable lines
+in the LCOV report; it is not meaningful as a coverage percentage.
 
 Test files may show under 100% because negative-path test helpers contain
 branches that only execute when a test itself is broken (for example the
@@ -82,7 +86,7 @@ Exactly seven production lines are uncovered (four in the emitter, the
 two readlink-cleanup lines, and one unreachable trailing return), and
 each is intentional:
 
-1. `pkg/babyhome.skink:44-45` — the `readlink("/proc/self/exe")` failure
+1. `pkg/babyhome.skink:54-55` — the `readlink("/proc/self/exe")` failure
    cleanup. There is no portable way to make readlink of the process's own
    exe symlink fail on a Linux test host, and the non-Linux fallback policy
    is tested separately through `rootFrom`.

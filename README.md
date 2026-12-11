@@ -54,7 +54,38 @@ fn main() -> int {
   checked against the board's flash and RAM budgets, so you can never flash
   an image that cannot fit.
 
-## Quick start
+## Install a release
+
+On Linux or macOS, install the latest release and its host/AVR build
+dependencies:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/markoxley/baby-skink/main/install.sh | bash
+```
+
+Restart your shell, then verify:
+
+```bash
+baby-skink --version
+baby-skink --list-boards
+```
+
+The default prefix is `~/.local/baby-skink`; override it with `--prefix`.
+The prefix must be a dedicated installation directory: the filesystem root,
+your home directory, and `.`/`..` are rejected before any files are replaced.
+The installer verifies the archive SHA-256, installs the compiler plus all
+board/runtime/overlay resources, and compiles and runs a host smoke program.
+Use `--no-deps` to skip package-manager changes or `--no-shell-rc` to leave
+shell configuration untouched. To install a downloaded archive offline:
+
+```bash
+./install.sh --archive baby-skink-<version>-<os>-<arch>.tar.gz
+```
+
+## Build from source
+
+The canonical Skink compiler is required only for building baby-skink
+itself, not for using a released binary:
 
 ```bash
 make                                                # build the compiler
@@ -137,14 +168,26 @@ make unit        # compiler-package unit tests only
 make coverage    # compiler + runtime coverage reports under .baby-skink/coverage
 make test        # full unit, runtime, integration, and AVR harness
 make sim         # build the optional simavr-backed simulation runner
+make package     # test and package the current version, without publishing
+make release     # bump, test, commit, tag, and publish via gh
 ```
+
+`release.sh` also accepts an explicit version (`./release.sh 0.2.0`),
+`--no-bump`, `--skip-tests`, and `--output-dir`. Publishing requires a clean,
+up-to-date source tree (ignored build outputs excepted) and an authenticated
+`gh`; `--no-publish` never commits, tags, pushes, or uploads. Archives and
+checksums are written to `dist/`.
+Release builds accept the same `SKINK`/`SKINK_ROOT` overrides as the
+Makefile. Each archive is built for the host OS/architecture; automated
+cross-build archives are not yet generated.
 
 Current state of the test suite:
 
 - **134 compiler unit tests**, all passing;
-- **171 end-to-end harness checks**, all passing — including real
-  cross-compiles of the Uno and Mega2560 blink/serial examples plus ELF/HEX
-  artifact inspection when avr-gcc is installed (skipped cleanly otherwise);
+- **180 end-to-end harness checks**, all passing — including real
+  cross-compiles of the Uno and Mega2560 blink/serial examples, ELF/HEX
+  artifact inspection, simulation suites, and an offline release/install
+  round trip (AVR checks skip cleanly when avr-gcc is absent);
 - **533 runtime C ABI checks**, all passing;
 - production line coverage of **100%** in five of eight compiler packages,
   **99.8%** in the C emitter, and **100%** lines in the C runtime core;

@@ -35,6 +35,16 @@ fn dirOf(path: string) -> string {
     return str.Substr(path, 0, i)
 }
 
+// baseOf returns the final path component, or the input when it contains
+// no slash. It is used to recognize installed <prefix>/bin layouts.
+fn baseOf(path: string) -> string {
+    i := str.LastIndexOf(path, "/")
+    if i < 0 {
+        return path
+    }
+    return str.Substr(path, i + 1, str.Len(path) - i - 1)
+}
+
 // procExe returns the canonical executable path on Linux hosts. The buffer
 // is zero-initialized because readlink does not append a NUL byte.
 fn procExe() -> string {
@@ -53,10 +63,21 @@ fn procExe() -> string {
 // the host's /proc implementation.
 fn rootFrom(exe: string, args: []string) -> string {
     if str.Len(exe) > 0 {
-        return dirOf(exe)
+        exeDir := dirOf(exe)
+        // Release installations keep the executable in <prefix>/bin and
+        // boards/home/runtime directly in <prefix>. Development binaries
+        // live beside those resources, so that layout remains unchanged.
+        if str.Equal(baseOf(exeDir), "bin") {
+            return dirOf(exeDir)
+        }
+        return exeDir
     }
     if len(args) > 0 && str.Contains(args[0], "/") {
-        return dirOf(args[0])
+        exeDir := dirOf(args[0])
+        if str.Equal(baseOf(exeDir), "bin") {
+            return dirOf(exeDir)
+        }
+        return exeDir
     }
     return "."
 }

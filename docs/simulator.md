@@ -21,7 +21,11 @@ libsimavr is an **optional** dependency — everything except `--simulate`
 works without it. Build the runner once:
 
 ```bash
+# in a source checkout
 make sim
+
+# in a release installation
+bash "$BABY_SKINK_HOME/sim/build.sh"
 ```
 
 This clones simavr at a pinned commit into `sim/simavr-src/`, builds

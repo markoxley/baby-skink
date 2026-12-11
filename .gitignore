@@ -5,6 +5,7 @@ a.out
 *.bin
 __unit_tests_bin
 .baby-skink/
+dist/
 
 # fetched + built optional simulation dependencies
 sim/simavr-src/

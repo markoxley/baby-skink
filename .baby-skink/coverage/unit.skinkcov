@@ -931,22 +931,32 @@ SKINKCOV1
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	32	5	babyhome.dirOf
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	33	9	babyhome.dirOf
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	35	5	babyhome.dirOf
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	41	5	babyhome.procExe
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	42	5	babyhome.procExe
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	43	5	babyhome.procExe
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	44	9	babyhome.procExe
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	45	9	babyhome.procExe
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	47	5	babyhome.procExe
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	55	5	babyhome.rootFrom
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	56	9	babyhome.rootFrom
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	58	5	babyhome.rootFrom
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	59	9	babyhome.rootFrom
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	61	5	babyhome.rootFrom
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	70	5	babyhome.Root
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	71	5	babyhome.Root
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	72	9	babyhome.Root
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	74	5	babyhome.Root
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	80	5	babyhome.ModuleHome
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	41	5	babyhome.baseOf
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	42	5	babyhome.baseOf
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	43	9	babyhome.baseOf
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	45	5	babyhome.baseOf
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	51	5	babyhome.procExe
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	52	5	babyhome.procExe
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	53	5	babyhome.procExe
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	54	9	babyhome.procExe
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	55	9	babyhome.procExe
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	57	5	babyhome.procExe
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	65	5	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	66	9	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	70	9	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	71	13	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	73	9	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	75	5	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	76	9	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	77	9	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	78	13	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	80	9	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	82	5	babyhome.rootFrom
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	91	5	babyhome.Root
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	92	5	babyhome.Root
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	93	9	babyhome.Root
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	95	5	babyhome.Root
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome.skink	101	5	babyhome.ModuleHome
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	32	5	babyhome_test.restoreBabyHome
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	33	9	babyhome_test.restoreBabyHome
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	35	9	babyhome_test.restoreBabyHome
@@ -992,7 +1002,10 @@ SKINKCOV1
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	130	5	babyhome_test.TestInternalPathHelpers
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	131	5	babyhome_test.TestInternalPathHelpers
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	132	5	babyhome_test.TestInternalPathHelpers
-/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	139	5	babyhome_test.TestProcExeSmoke
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	133	5	babyhome_test.TestInternalPathHelpers
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	134	5	babyhome_test.TestInternalPathHelpers
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	135	5	babyhome_test.TestInternalPathHelpers
+/home/mark/Projects/skink-lang/tools/baby-skink/pkg/babyhome_test.skink	142	5	babyhome_test.TestProcExeSmoke
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/boardtoml.skink	51	5	boardtoml.stripComment
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/boardtoml.skink	52	5	boardtoml.stripComment
 /home/mark/Projects/skink-lang/tools/baby-skink/pkg/boardtoml.skink	53	5	boardtoml.stripComment
@@ -16106,11 +16119,11 @@ SKINKCOV1
 /home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/unit/unit_main.skink	1760	17	main
 /home/mark/Projects/skink-lang/tools/baby-skink/.baby-skink/unit/unit_main.skink	1761	5	main
 COUNTS
-47086
+47082
 22
 113
 255
-301329
+301342
 944
 0
 944
@@ -16156,9 +16169,9 @@ COUNTS
 0
 18
 18
-2602089
-28984
-2573105
+2602317
+28986
+2573331
 4
 0
 4
@@ -16166,16 +16179,16 @@ COUNTS
 4
 0
 4
-218581
+218593
 173
-218408
+218420
 22
-218386
-47812
+218398
+47814
 0
-47812
+47814
 3
-47809
+47811
 169616
 169616
 169616
@@ -16188,20 +16201,20 @@ COUNTS
 169518
 169616
 169616
-129841
-129841
+129854
+129854
 0
-129841
+129854
 0
-129841
+129854
 0
-129841
+129854
 564
-129841
-129841
-129030
-129841
-129841
+129854
+129854
+129043
+129854
+129854
 2384
 2384
 2384
@@ -16211,15 +16224,15 @@ COUNTS
 499
 2384
 5374
-130019
-130019
+130106
+130106
 648
-129371
-129371
-139641
-120757
-18884
-8614
+129458
+129458
+139728
+120831
+18897
+8627
 6067
 1179
 1179
@@ -16232,18 +16245,18 @@ COUNTS
 2580
 829
 1751
-1689
-1689
-1689
+1704
+1704
+1704
 0
-1689
+1704
 1
-1688
-1688
-14940
-1272
-13668
-416
+1703
+1703
+15027
+1285
+13742
+418
 612
 612
 612
@@ -16445,33 +16458,33 @@ COUNTS
 0
 0
 0
-46895
-111
-111
-111
-111
-46784
-46784
-46784
+46891
+109
+109
+109
+109
+46782
+46782
+46782
 1
 1
-46784
-46784
-46784
-101866
-101866
-46784
+46782
+46782
+46782
+101862
+101862
+46782
 1
-46784
-46784
-46784
-101866
-101866
-101866
-46784
+46782
+46782
+46782
+101862
+101862
+101862
+46782
 1
-46784
-46784
+46782
+46782
 0
 0
 0
@@ -16511,26 +16524,26 @@ COUNTS
 0
 0
 134
-2
-2
-2
-134
-0
-0
 0
 0
 0
 134
-134
-134
+0
 0
 0
 0
 0
 134
 134
-1153
-1155
+134
+0
+0
+0
+0
+134
+134
+1158
+1158
 417
 417
 0
@@ -16539,14 +16552,14 @@ COUNTS
 43
 0
 43
-402
-402
+405
+405
 0
-402
+405
 152
 152
-2
-150
+0
+152
 0
 0
 0
@@ -17032,21 +17045,31 @@ COUNTS
 0
 8
 0
+15
+15
+2
+13
+1
+12
 9
 9
 1
 8
-1
-7
 5
 5
 5
 0
 0
 5
-8
+11
+6
+6
+1
+5
 5
 3
+3
+2
 1
 2
 162
@@ -17062,6 +17085,9 @@ COUNTS
 2
 2
 2
+1
+1
+1
 1
 1
 1
@@ -32150,9 +32176,9 @@ COUNTS
 1
 1
 1
-1
-1
 0
+0
+1
 1
 1
 1
@@ -32210,5 +32236,5 @@ COUNTS
 1
 134
 1
-0
 1
+0

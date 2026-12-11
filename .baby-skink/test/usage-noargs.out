@@ -2,3 +2,4 @@ usage: baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--
        baby-skink --list-boards
        baby-skink --board-info <name>
        baby-skink --list-caps <name>
+       baby-skink --version
