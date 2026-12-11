@@ -1,0 +1,364 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/simrun.skink
+// Purpose: Test-script support for the simavr-backed simulator: parses
+//          user-facing TOML stimulus/expectation scripts, validates them
+//          against board metadata, compiles stimuli to the simrunner
+//          line protocol, and evaluates expectations against the
+//          runner's timestamped event log.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// pkg/simrun — simulation test-script compilation and evaluation.
+//
+// The division of labor is deliberate: simrunner (C) only executes a
+// trivial line protocol and records what the firmware did; everything
+// user-facing — TOML, validation, diagnostics, expectation matching —
+// lives here in Skink where string handling is easy and unit-testable.
+//
+// Script shape:
+//
+//   [meta]
+//   timeout_ms = 3000        # optional; default is last input + 1000 ms
+//
+//   [[input]]                # digital drive
+//   at_ms = 100
+//   pin = 2
+//   value = 0
+//
+//   [[input]]                # UART RX injection (host-to-firmware)
+//   at_ms = 50
+//   uart_text = "AT\n"
+//
+//   [[input]]                # ADC channel voltage in millivolts
+//   at_ms = 60
+//   adc = 0
+//   millivolts = 2500
+//
+//   [[input]]                # quadrature encoder waveform
+//   at_ms = 200
+//   quad_a = 2
+//   quad_b = 3
+//   quad_steps = 40
+//   quad_period_us = 2000
+//   quad_direction = "cw"
+//
+//   [[rule]]                 # reactive: HC-SR04-style echo pulse
+//   on_pin = 5
+//   edge = "rise"
+//   pulse_pin = 6
+//   pulse_level = "high"
+//   width_us = 12000
+//   after_us = 250
+//
+//   [[expect]]
+//   uart_contains = "bumps: 1"
+module simrun
+
+import "std/str"
+import "std/strconv"
+import "std/fs"
+import "pkg/boardtoml"
+
+// Expectation is one [[expect]] entry: a predicate over the event log.
+pub struct Expectation {
+    kind: string    // "uart_contains" | "uart_not_contains" | "uart_equals" | "pin_pulses"
+    text: string    // expected UART text for uart_* kinds
+    pin: int        // pin_pulses: which pin
+    count: int      // pin_pulses: expected rising-edge count
+    line: int       // script line, for diagnostics
+}
+
+// SimScript is the compiled result: the simrunner protocol text plus the
+// expectations to evaluate and the virtual-time budget.
+pub struct SimScript {
+    protocol: string
+    expects: []Expectation
+    runforUs: int
+}
+
+// lineOf finds the source line of a key for diagnostics, or 0.
+fn lineOf(d: boardtoml.Doc, key: string) -> int {
+    for i := 0; i < len(d.Entries); i = i + 1 {
+        if str.Equal(d.Entries[i].Key, key) {
+            return d.Entries[i].Line
+        }
+    }
+    return 0
+}
+
+fn itoa(v: int) -> string {
+    return strconv.Itoa(v)
+}
+
+// LoadScript parses and validates the TOML script at path, returning the
+// compiled SimScript or a non-empty error string. gpioCount and
+// adcChannels constrain pin and channel numbers to what the target board
+// physically has — a test written for impossible hardware is a test-authoring
+// bug and must fail loudly rather than silently stimulating nothing.
+pub fn LoadScript(path: string, gpioCount: int, adcChannels: int) -> (SimScript, string) {
+    var result SimScript
+    result.expects = []Expectation{}
+    content, err := fs.ReadAll(path)
+    if err.message != "" {
+        return result, "cannot read script: " + path
+    }
+    d, perr := boardtoml.Parse(content)
+    if str.Len(perr) > 0 {
+        return result, path + ": " + perr
+    }
+
+    proto := ""
+    maxAtUs := 0
+
+    // ---- inputs ------------------------------------------------------
+    nIn := boardtoml.ArrayCount(d, "input")
+    for idx := 0; idx < nIn; idx = idx + 1 {
+        prefix := "input." + itoa(idx) + "."
+        base := prefix + "at_ms"
+        if !boardtoml.Has(d, base) {
+            return result, path + ": input entry " + itoa(idx) + " is missing at_ms"
+        }
+        atUs := boardtoml.GetInt(d, base, 0) * 1000
+        if atUs > maxAtUs {
+            maxAtUs = atUs
+        }
+
+        if boardtoml.Has(d, prefix + "pin") {
+            pin := boardtoml.GetInt(d, prefix + "pin", -1)
+            if pin < 0 || (gpioCount > 0 && pin >= gpioCount) {
+                return result, errAt(path, d, prefix+"pin", "pin " + itoa(pin) + " is outside the board's GPIO range")
+            }
+            value := boardtoml.GetInt(d, prefix + "value", -1)
+            if value != 0 && value != 1 {
+                return result, errAt(path, d, prefix+"value", "pin stimulus value must be 0 or 1")
+            }
+            proto = proto + "at " + itoa(atUs) + " pin " + itoa(pin) + " " + itoa(value) + "\n"
+        } else if boardtoml.Has(d, prefix + "uart_text") {
+            text := boardtoml.Get(d, prefix + "uart_text", "")
+            for k := 0; k < str.Len(text); k = k + 1 {
+                // bytes of a multi-byte injection are spaced 1000us apart:
+                // the AVR UART cannot physically receive faster than one
+                // byte per frame, and firmware input pumps poll.
+                proto = proto + "at " + itoa(atUs + k * 1000) + " uart " + itoa(text[k]) + "\n"
+            }
+            if str.Len(text) * 1000 + atUs > maxAtUs {
+                maxAtUs = atUs + str.Len(text) * 1000
+            }
+        } else if boardtoml.Has(d, prefix + "uart_byte") {
+            b := boardtoml.GetInt(d, prefix + "uart_byte", -1)
+            if b < 0 || b > 255 {
+                return result, errAt(path, d, prefix+"uart_byte", "uart_byte must be 0..255")
+            }
+            proto = proto + "at " + itoa(atUs) + " uart " + itoa(b) + "\n"
+        } else if boardtoml.Has(d, prefix + "adc") {
+            ch := boardtoml.GetInt(d, prefix + "adc", -1)
+            if ch < 0 || (adcChannels > 0 && ch >= adcChannels) {
+                return result, errAt(path, d, prefix+"adc", "ADC channel " + itoa(ch) + " is outside the board's range")
+            }
+            mv := boardtoml.GetInt(d, prefix + "millivolts", -1)
+            if mv < 0 || mv > 5000 {
+                return result, errAt(path, d, prefix+"millivolts", "millivolts must be 0..5000")
+            }
+            proto = proto + "at " + itoa(atUs) + " adc " + itoa(ch) + " " + itoa(mv) + "\n"
+        } else if boardtoml.Has(d, prefix + "quad_a") {
+            a := boardtoml.GetInt(d, prefix + "quad_a", -1)
+            b := boardtoml.GetInt(d, prefix + "quad_b", -1)
+            if a < 0 || (gpioCount > 0 && a >= gpioCount) || b < 0 || (gpioCount > 0 && b >= gpioCount) {
+                return result, errAt(path, d, prefix+"quad_a", "quadrature pins are outside the board's GPIO range")
+            }
+            if a == b {
+                return result, errAt(path, d, prefix+"quad_b", "quadrature channels must be two distinct pins")
+            }
+            steps := boardtoml.GetInt(d, prefix + "quad_steps", 0)
+            period := boardtoml.GetInt(d, prefix + "quad_period_us", 0)
+            if steps <= 0 || period < 40 {
+                return result, errAt(path, d, prefix+"quad_steps", "quad_steps must be positive and quad_period_us at least 40")
+            }
+            dir := boardtoml.Get(d, prefix + "quad_direction", "cw")
+            if !str.Equal(dir, "cw") && !str.Equal(dir, "ccw") {
+                return result, errAt(path, d, prefix+"quad_direction", "quad_direction must be \"cw\" or \"ccw\"")
+            }
+            proto = proto + "at " + itoa(atUs) + " quad " + itoa(a) + " " + itoa(b) + " " + itoa(steps) + " " + itoa(period) + " " + dir + "\n"
+            if atUs + steps * period > maxAtUs {
+                maxAtUs = atUs + steps * period
+            }
+        } else {
+            return result, path + ": input entry " + itoa(idx) + " has no recognized stimulus key (pin, uart_text, uart_byte, adc, quad_a)"
+        }
+    }
+
+    // ---- reactive rules ------------------------------------------------
+    nRules := boardtoml.ArrayCount(d, "rule")
+    for idx := 0; idx < nRules; idx = idx + 1 {
+        prefix := "rule." + itoa(idx) + "."
+        onPin := boardtoml.GetInt(d, prefix + "on_pin", -1)
+        pulsePin := boardtoml.GetInt(d, prefix + "pulse_pin", -1)
+        if onPin < 0 || (gpioCount > 0 && onPin >= gpioCount) || pulsePin < 0 || (gpioCount > 0 && pulsePin >= gpioCount) {
+            return result, errAt(path, d, prefix+"on_pin", "rule pins are outside the board's GPIO range")
+        }
+        edge := boardtoml.Get(d, prefix + "edge", "")
+        if !str.Equal(edge, "rise") && !str.Equal(edge, "fall") {
+            return result, errAt(path, d, prefix+"edge", "edge must be \"rise\" or \"fall\"")
+        }
+        level := boardtoml.Get(d, prefix + "pulse_level", "")
+        if !str.Equal(level, "high") && !str.Equal(level, "low") {
+            return result, errAt(path, d, prefix+"pulse_level", "pulse_level must be \"high\" or \"low\"")
+        }
+        width := boardtoml.GetInt(d, prefix + "width_us", 0)
+        delay := boardtoml.GetInt(d, prefix + "after_us", 0)
+        if width <= 0 {
+            return result, errAt(path, d, prefix+"width_us", "width_us must be positive")
+        }
+        proto = proto + "on pin " + itoa(onPin) + " " + edge + " pulse " + itoa(pulsePin) + " " + level + " " + itoa(width) + " after " + itoa(delay) + "\n"
+    }
+
+    // ---- expectations --------------------------------------------------
+    nExp := boardtoml.ArrayCount(d, "expect")
+    for idx := 0; idx < nExp; idx = idx + 1 {
+        prefix := "expect." + itoa(idx) + "."
+        ln := lineOf(d, prefix + "uart_contains")
+        var e Expectation
+        e.count = 0
+        e.pin = 0
+        if boardtoml.Has(d, prefix + "uart_contains") {
+            e.kind = "uart_contains"
+            e.text = boardtoml.Get(d, prefix + "uart_contains", "")
+            e.line = ln
+        } else if boardtoml.Has(d, prefix + "uart_not_contains") {
+            e.kind = "uart_not_contains"
+            e.text = boardtoml.Get(d, prefix + "uart_not_contains", "")
+            e.line = lineOf(d, prefix + "uart_not_contains")
+        } else if boardtoml.Has(d, prefix + "uart_equals") {
+            e.kind = "uart_equals"
+            e.text = boardtoml.Get(d, prefix + "uart_equals", "")
+            e.line = lineOf(d, prefix + "uart_equals")
+        } else if boardtoml.Has(d, prefix + "pin") {
+            e.kind = "pin_pulses"
+            e.pin = boardtoml.GetInt(d, prefix + "pin", -1)
+            e.count = boardtoml.GetInt(d, prefix + "count", -1)
+            e.line = lineOf(d, prefix + "pin")
+            if e.count < 0 {
+                return result, errAt(path, d, prefix+"pin", "pin pulse expectation needs count = <n>")
+            }
+        } else {
+            return result, path + ": expect entry " + itoa(idx) + " has no recognized expectation key"
+        }
+        result.expects = append(result.expects, e)
+    }
+
+    // ---- time budget ---------------------------------------------------
+    timeoutMs := boardtoml.GetInt(d, "meta.timeout_ms", 0)
+    if timeoutMs > 0 {
+        result.runforUs = timeoutMs * 1000
+    } else {
+        // default: outlast the final stimulus by one second of virtual
+        // time so the firmware has ample room to react and report
+        result.runforUs = maxAtUs + 1000000
+    }
+    proto = proto + "runfor " + itoa(result.runforUs) + "\n"
+    result.protocol = proto
+    return result, ""
+}
+
+fn errAt(path: string, d: boardtoml.Doc, key: string, msg: string) -> string {
+    ln := lineOf(d, key)
+    if ln > 0 {
+        return path + ":" + itoa(ln) + ": error: " + msg
+    }
+    return path + ": error: " + msg
+}
+
+// EvaluateLog checks every expectation against the runner's event log
+// and returns a list of failure descriptions; empty means all passed.
+// The log carries timestamped UART bytes and pin transitions; matching
+// is exact because virtual time is deterministic — there is no flakiness
+// budget anywhere in this design.
+pub fn EvaluateLog(expects: []Expectation, logText: string) -> []string {
+    failures := []string{}
+    // reconstruct the UART byte stream and per-pin rising-edge counts
+    uart := ""
+    pinCounts := []int{}
+    pinNums := []int{}
+    lines := str.Split(logText, "\n")
+    for i := 0; i < len(lines); i = i + 1 {
+        ln := lines[i]
+        if str.StartsWith(ln, "uart ") {
+            parts := str.Split(ln, " ")
+            if len(parts) == 3 {
+                b := boardtoml.ParseIntText(parts[2])
+                uart = uart + byteString(b)
+            }
+        } else if str.StartsWith(ln, "pin ") {
+            parts := str.Split(ln, " ")
+            if len(parts) == 4 {
+                pin := boardtoml.ParseIntText(parts[1])
+                val := boardtoml.ParseIntText(parts[2])
+                if val == 1 {
+                    idx := -1
+                    for k := 0; k < len(pinNums); k = k + 1 {
+                        if pinNums[k] == pin {
+                            idx = k
+                            break
+                        }
+                    }
+                    if idx < 0 {
+                        pinNums = append(pinNums, pin)
+                        pinCounts = append(pinCounts, 1)
+                    } else {
+                        pinCounts[idx] = pinCounts[idx] + 1
+                    }
+                }
+            }
+        }
+    }
+
+    for i := 0; i < len(expects); i = i + 1 {
+        e := expects[i]
+        if str.Equal(e.kind, "uart_contains") {
+            if !str.Contains(uart, e.text) {
+                failures = append(failures, "expected UART output to contain '" + e.text + "'; got '" + uart + "'")
+            }
+        } else if str.Equal(e.kind, "uart_not_contains") {
+            if str.Contains(uart, e.text) {
+                failures = append(failures, "expected UART output NOT to contain '" + e.text + "'; got '" + uart + "'")
+            }
+        } else if str.Equal(e.kind, "uart_equals") {
+            if !str.Equal(uart, e.text) {
+                failures = append(failures, "expected UART output '" + e.text + "'; got '" + uart + "'")
+            }
+        } else if str.Equal(e.kind, "pin_pulses") {
+            got := 0
+            for k := 0; k < len(pinNums); k = k + 1 {
+                if pinNums[k] == e.pin {
+                    got = pinCounts[k]
+                    break
+                }
+            }
+            if got != e.count {
+                failures = append(failures, "expected " + itoa(e.count) + " pulses on pin " + itoa(e.pin) + "; got " + itoa(got))
+            }
+        }
+    }
+    return failures
+}
+
+// byteString converts one byte value to a single-character string.
+// Bytes are preserved losslessly — Skink strings hold arbitrary nonzero
+// bytes, so matching stays exact even for binary protocols — except NUL,
+// which strings cannot represent and which is dropped (and vanishingly
+// rare in practice for console-style UART traffic).
+fn byteString(b: int) -> string {
+    var out str.Builder
+    if b > 0 && b <= 255 {
+        out.WriteByte(b)
+    }
+    return out.String()
+}

@@ -1,0 +1,11 @@
+# build artifacts
+baby-skink
+a.out
+*.hex
+*.bin
+__unit_tests_bin
+.baby-skink/
+
+# fetched + built optional simulation dependencies
+sim/simavr-src/
+sim/simrunner

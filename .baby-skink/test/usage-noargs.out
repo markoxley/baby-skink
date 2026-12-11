@@ -1,4 +1,4 @@
-usage: baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <dev>] <file.skink>
+usage: baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <dev>] [--simulate] [--sim-script <file>] [--sim-runfor <ms>] <file.skink>
        baby-skink --list-boards
        baby-skink --board-info <name>
        baby-skink --list-caps <name>

@@ -43,6 +43,13 @@ fn main() -> int {
   over a reference-counted string representation — no manual frees, no leaks
   (proven by a live-allocation oracle in the test suite), and string literals
   live in flash rather than the Uno's 2 KiB of RAM.
+- **Simulation without hardware.** `--simulate` executes the compiled
+  firmware — the same HEX image you would flash — in a simavr-backed
+  virtual AVR: live UART in run mode, or fully scripted
+  stimulus/expectation tests (`--sim-script`) covering pin timing, UART
+  protocol, interrupt capture, quadrature decoding, ADC conversion, and
+  reactive sensor patterns, all exactly reproducible in virtual time. See
+  `docs/simulator.md`.
 - **Resource limits are enforced.** After linking, `avr-size` output is
   checked against the board's flash and RAM budgets, so you can never flash
   an image that cannot fit.
@@ -117,6 +124,7 @@ firmware against them.
 | **[docs/user-guide.md](docs/user-guide.md)** | comprehensive guide to writing, building, flashing, and debugging MCU firmware — start here |
 | [docs/language-support.md](docs/language-support.md) | exact matrix of supported vs. rejected language constructs |
 | [docs/boards.md](docs/boards.md) | board profile schema, inheritance, capabilities, flash commands |
+| [docs/simulator.md](docs/simulator.md) | simavr-backed simulation: run mode, scripted behavioral tests, script format reference |
 | [docs/toolchains.md](docs/toolchains.md) | AVR toolchain setup, artifacts, flashing details |
 | [docs/runtime.md](docs/runtime.md) | runtime ABI, string representation, ARC memory model |
 | [docs/coverage.md](docs/coverage.md) | coverage measurement and intentional-gap analysis |
@@ -128,16 +136,17 @@ make check       # type-check the compiler itself
 make unit        # compiler-package unit tests only
 make coverage    # compiler + runtime coverage reports under .baby-skink/coverage
 make test        # full unit, runtime, integration, and AVR harness
+make sim         # build the optional simavr-backed simulation runner
 ```
 
 Current state of the test suite:
 
-- **123 compiler unit tests**, all passing;
-- **160 end-to-end harness checks**, all passing — including real
+- **134 compiler unit tests**, all passing;
+- **171 end-to-end harness checks**, all passing — including real
   cross-compiles of the Uno and Mega2560 blink/serial examples plus ELF/HEX
   artifact inspection when avr-gcc is installed (skipped cleanly otherwise);
 - **533 runtime C ABI checks**, all passing;
-- production line coverage of **100%** in five of seven compiler packages,
+- production line coverage of **100%** in five of eight compiler packages,
   **99.8%** in the C emitter, and **100%** lines in the C runtime core;
   the handful of uncovered lines are documented as intentional in
   `docs/coverage.md`.

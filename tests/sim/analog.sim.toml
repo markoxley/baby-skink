@@ -1,0 +1,27 @@
+# Copyright 2026 Mark Oxley. All rights reserved.
+#
+# Project: baby-skink — MCU-targeting Skink compiler.
+#          Reuses the canonical Skink frontend, emits portable C99, and
+#          links through each board's direct vendor toolchain.
+#
+# File:    tests/sim/analog.sim.toml
+# Purpose: Simulation test script: ADC conversion of an injected voltage against the ratiometric 5V reference.
+# Author:  Mark Oxley
+# Created: 2026
+#
+# SPDX-License-Identifier: MIT
+#
+# See the LICENSE file in the repository root for the full license text.
+# ADC injection: 2500 mV on channel 0 must convert to count 511 with
+# the board's 5V AVcc reference (2500/5000 * 1023).
+[meta]
+firmware = "examples/uno/analog_read.skink"
+timeout_ms = 2000
+
+[[input]]
+at_ms = 50
+adc = 0
+millivolts = 2500
+
+[[expect]]
+uart_contains = "511"

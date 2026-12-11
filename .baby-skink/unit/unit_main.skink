@@ -6,6 +6,7 @@ import "pkg/boardtoml_test"
 import "pkg/diagnostics_test"
 import "pkg/emit_c_test"
 import "pkg/frontend_test"
+import "pkg/simrun_test"
 import "pkg/toolchain_test"
 
 fn __run_babyhome_test_TestRootEnvironmentOverride() {
@@ -142,6 +143,9 @@ fn __run_boardtoml_test_TestInternalScalarHelpers() {
 }
 fn __run_boardtoml_test_TestArrayValidationBranches() {
     boardtoml_test.TestArrayValidationBranches()
+}
+fn __run_boardtoml_test_TestArrayOfTablesMalformed() {
+    boardtoml_test.TestArrayOfTablesMalformed()
 }
 fn __run_diagnostics_test_TestAtFullPosition() {
     diagnostics_test.TestAtFullPosition()
@@ -352,6 +356,36 @@ fn __run_frontend_test_TestReturnedProgramUsefulness() {
 }
 fn __run_frontend_test_TestGenericMonomorphizedDeclsAreAppended() {
     frontend_test.TestGenericMonomorphizedDeclsAreAppended()
+}
+fn __run_simrun_test_TestLoadScriptCompilesStimuli() {
+    simrun_test.TestLoadScriptCompilesStimuli()
+}
+fn __run_simrun_test_TestLoadScriptDefaultTimeout() {
+    simrun_test.TestLoadScriptDefaultTimeout()
+}
+fn __run_simrun_test_TestLoadScriptValidation() {
+    simrun_test.TestLoadScriptValidation()
+}
+fn __run_simrun_test_TestEvaluateLog() {
+    simrun_test.TestEvaluateLog()
+}
+fn __run_simrun_test_TestArrayOfTablesParsing() {
+    simrun_test.TestArrayOfTablesParsing()
+}
+fn __run_simrun_test_TestLoadScriptErrorPaths() {
+    simrun_test.TestLoadScriptErrorPaths()
+}
+fn __run_simrun_test_TestLoadScriptRuleValidation() {
+    simrun_test.TestLoadScriptRuleValidation()
+}
+fn __run_simrun_test_TestLoadScriptQuadValidation() {
+    simrun_test.TestLoadScriptQuadValidation()
+}
+fn __run_simrun_test_TestExpectationKinds() {
+    simrun_test.TestExpectationKinds()
+}
+fn __run_simrun_test_TestEvaluateLogEdgeCases() {
+    simrun_test.TestEvaluateLogEdgeCases()
 }
 fn __run_toolchain_test_TestSplitWords() {
     toolchain_test.TestSplitWords()
@@ -828,6 +862,16 @@ fn main() -> int {
             results = append(results, "FAIL boardtoml_test.TestArrayValidationBranches")
         } else {
             results = append(results, "PASS boardtoml_test.TestArrayValidationBranches")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_boardtoml_test_TestArrayOfTablesMalformed)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL boardtoml_test.TestArrayOfTablesMalformed")
+        } else {
+            results = append(results, "PASS boardtoml_test.TestArrayOfTablesMalformed")
         }
     }
     {
@@ -1528,6 +1572,106 @@ fn main() -> int {
             results = append(results, "FAIL frontend_test.TestGenericMonomorphizedDeclsAreAppended")
         } else {
             results = append(results, "PASS frontend_test.TestGenericMonomorphizedDeclsAreAppended")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestLoadScriptCompilesStimuli)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestLoadScriptCompilesStimuli")
+        } else {
+            results = append(results, "PASS simrun_test.TestLoadScriptCompilesStimuli")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestLoadScriptDefaultTimeout)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestLoadScriptDefaultTimeout")
+        } else {
+            results = append(results, "PASS simrun_test.TestLoadScriptDefaultTimeout")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestLoadScriptValidation)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestLoadScriptValidation")
+        } else {
+            results = append(results, "PASS simrun_test.TestLoadScriptValidation")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestEvaluateLog)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestEvaluateLog")
+        } else {
+            results = append(results, "PASS simrun_test.TestEvaluateLog")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestArrayOfTablesParsing)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestArrayOfTablesParsing")
+        } else {
+            results = append(results, "PASS simrun_test.TestArrayOfTablesParsing")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestLoadScriptErrorPaths)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestLoadScriptErrorPaths")
+        } else {
+            results = append(results, "PASS simrun_test.TestLoadScriptErrorPaths")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestLoadScriptRuleValidation)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestLoadScriptRuleValidation")
+        } else {
+            results = append(results, "PASS simrun_test.TestLoadScriptRuleValidation")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestLoadScriptQuadValidation)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestLoadScriptQuadValidation")
+        } else {
+            results = append(results, "PASS simrun_test.TestLoadScriptQuadValidation")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestExpectationKinds)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestExpectationKinds")
+        } else {
+            results = append(results, "PASS simrun_test.TestExpectationKinds")
+        }
+    }
+    {
+        testing.Reset()
+        testing.RunProtected(__run_simrun_test_TestEvaluateLogEdgeCases)
+        if testing.Failed() {
+            passed = false
+            results = append(results, "FAIL simrun_test.TestEvaluateLogEdgeCases")
+        } else {
+            results = append(results, "PASS simrun_test.TestEvaluateLogEdgeCases")
         }
     }
     {

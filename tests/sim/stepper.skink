@@ -1,0 +1,41 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    tests/sim/stepper.skink
+// Purpose: Simulation fixture firmware: bit-banged step/dir stepper pulse generation for pin-transition evidence tests.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// Fixture: bit-banged step/dir stepper pulses — the exact pattern used
+// with A4988/DRV8825-style drivers. 200 step pulses on pin 9 at 1 kHz,
+// direction held on pin 8. Simulation verifies pulse count and timing
+// without a motor attached.
+module main
+
+import "mcu/gpio"
+import "mcu/timer"
+import "mcu/uart"
+import "std/io"
+
+fn main() {
+    uart.Init(9600)
+    gpio.Mode(9, gpio.PIN_OUTPUT)
+    gpio.Mode(8, gpio.PIN_OUTPUT)
+    gpio.Write(8, gpio.HIGH)
+    for i := 0; i < 200; i = i + 1 {
+        gpio.Write(9, gpio.HIGH)
+        timer.DelayUs(500)
+        gpio.Write(9, gpio.LOW)
+        timer.DelayUs(500)
+    }
+    io.PrintLine("steps done")
+    for {
+        timer.DelayMs(1000)
+    }
+}

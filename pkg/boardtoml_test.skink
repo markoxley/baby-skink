@@ -21,6 +21,7 @@
 module boardtoml_test
 
 import "std/testing"
+import "std/str"
 import "pkg/boardtoml"
 
 // TestScalarValues verifies parsing of basic string, integer, and boolean
@@ -60,13 +61,14 @@ pub fn TestDefaults() {
 // TestStringEscapes verifies the minimal escape set inside double-quoted
 // strings: \n, \t, \" and \\ are decoded, unknown sequences are preserved.
 pub fn TestStringEscapes() {
-    d, err := boardtoml.Parse("a = \"x\\ny\"\nb = \"t\\tend\"\nc = \"q\\\"q\"\nd = \"b\\\\c\"\ne = \"u\\ru\"\n")
+    d, err := boardtoml.Parse("a = \"x\\ny\"\nb = \"t\\tend\"\nc = \"q\\\"q\"\nd = \"b\\\\c\"\ne = \"u\\zu\"\nf = \"r\\r\"\n")
     testing.AssertEqualString("", err, "no parse error for escapes")
     testing.AssertEqualString("x\ny", boardtoml.Get(d, "a", "?"), "\\n decodes to newline")
     testing.AssertEqualString("t\tend", boardtoml.Get(d, "b", "?"), "\\t decodes to tab")
     testing.AssertEqualString("q\"q", boardtoml.Get(d, "c", "?"), "\\\" decodes to quote")
     testing.AssertEqualString("b\\c", boardtoml.Get(d, "d", "?"), "\\\\ decodes to backslash")
-    testing.AssertEqualString("u\\ru", boardtoml.Get(d, "e", "?"), "unknown escape preserved as-is")
+    testing.AssertEqualString("u\\zu", boardtoml.Get(d, "e", "?"), "unknown escape preserved as-is")
+    testing.AssertEqualString("r\r", boardtoml.Get(d, "f", "?"), "\\r decodes to carriage return (needed for CRLF-exact sim expectations)")
 }
 
 // TestEmptyString verifies an empty quoted string parses to an empty value.
@@ -345,4 +347,17 @@ pub fn TestArrayValidationBranches() {
 
     _, err3 := boardtoml.Parse("x = [1] trailing\n")
     testing.AssertEqualString("line 1: unterminated array value", err3, "trailing array text rejected")
+}
+
+// TestArrayOfTablesMalformed covers the malformed array-of-tables header
+// diagnostics added for simulation test scripts.
+pub fn TestArrayOfTablesMalformed() {
+    _, err := Parse("[[input]\nat_ms = 1\n")
+    testing.AssertTrue(str.Contains(err, "missing ']]'"), "single-bracket close diagnosed: " + err)
+
+    _, err2 := Parse("[[]]\nat_ms = 1\n")
+    testing.AssertTrue(str.Contains(err2, "empty array-of-tables"), "empty name diagnosed: " + err2)
+
+    _, err3 := Parse("[[bad name!]]\nat_ms = 1\n")
+    testing.AssertTrue(str.Contains(err3, "invalid character"), "invalid characters diagnosed: " + err3)
 }

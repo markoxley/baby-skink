@@ -83,3 +83,9 @@ runtime_sources = [
 tool = "avrdude"
 command = "avrdude -c wiring -p atmega2560 -P $PORT -U flash:w:$ARTIFACT:i"
 port = ""
+
+# simavr core used by the simulation runner (sim/simrunner.c). The clock
+# is taken from [resources].cpu_hz — the simulator and the runtime must
+# agree on it or all timing evidence is meaningless.
+[simulator]
+core = "atmega2560"

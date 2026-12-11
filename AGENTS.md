@@ -67,6 +67,28 @@ data-driven through TOML profiles under `boards/`.
    unit tests. Examples belong in `examples/uno/` and must compile for
    mega2560 too.
 
+## Simulation (simavr bridge)
+
+- `make sim` builds `sim/simrunner` — fetch-on-demand simavr clone pinned
+  by commit in `sim/build.sh`. Never vendor `sim/simavr-src/` (37MB,
+  gitignored). Everything except `--simulate` works without it; harness
+  sim tests skip when the runner is absent.
+- Division of labor: simrunner (C) only executes the line protocol and
+  logs timestamped events; ALL user-facing machinery (TOML parsing,
+  validation, expectations) lives in `pkg/simrun.skink`. Keep it that way.
+- `tests/sim/*.sim.toml` scripts declare their firmware in `meta.firmware`
+  and run in the harness. TOML comment syntax is `#` — the `//` header
+  style of Skink/C files does not parse in TOML.
+- simavr gotchas: UART console echo with ANSI colors is ON by default
+  (disable via AVR_IOCTL_UART_SET_FLAGS), ADC reference defaults to 3.3V
+  (we set vcc/avcc/aref to 5000mV for 5V Arduino boards), HEX loading
+  avoids the libelf dependency entirely.
+- Quadrature stimuli must start with FALLING edges — encoder lines idle
+  HIGH because the runtime attaches with pull-ups; a leading rise is a
+  no-op and skews the whole decode.
+- `avr_io_getirq` (not `avr_ioctl`) returns irq pointers; the numeric
+  constants are ioctl selectors.
+
 ## Gotchas
 
 - Discarded non-void call results (and any non-call expression statement)

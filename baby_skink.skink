@@ -26,11 +26,12 @@ import "pkg/boardtoml"
 import "pkg/frontend"
 import "pkg/emit_c"
 import "pkg/toolchain"
+import "pkg/simrun"
 
 // usage prints the command-line synopsis and returns a non-zero exit
 // status suitable for use as the program exit code.
 fn usage() -> int {
-    println("usage: baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <dev>] <file.skink>")
+    println("usage: baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <dev>] [--simulate] [--sim-script <file>] [--sim-runfor <ms>] <file.skink>")
     println("       baby-skink --list-boards")
     println("       baby-skink --board-info <name>")
     println("       baby-skink --list-caps <name>")
@@ -127,6 +128,88 @@ fn runFlash(prof: board.Board, out: string, artifact: string, port: string) -> i
     return toolchain.Run(argv)
 }
 
+// runSimulate executes the built artifact in the simavr-backed simulation
+// runner. The simulator core comes from the board profile's [simulator]
+// section and the clock from its CPU frequency — the two must agree or all
+// timing evidence produced by the simulation is meaningless. runforMs is
+// the virtual-time budget in milliseconds; zero selects the runner default.
+fn runSimulate(prof: board.Board, artifact: string, root: string, script: string, runforMs: int) -> int {
+    core := board.Value(prof, "simulator.core", "")
+    if str.Len(core) == 0 {
+        println("error: board '" + prof.Name + "' has no [simulator] section; simulation is not supported")
+        return 1
+    }
+    runner := root + "/sim/simrunner"
+    if !fs.IsFile(runner) {
+        println("error: simulation runner not found at " + runner)
+        println("hint: build it with 'make sim' (requires libsimavr — see docs/simulator.md)")
+        return 1
+    }
+    freq := board.IntValue(prof, "resources.cpu_hz", 0)
+    if freq <= 0 {
+        println("error: board '" + prof.Name + "' does not declare resources.cpu_hz")
+        return 1
+    }
+    argv := []string{runner, "--mcu", core, "--freq", strconv.Itoa(freq), "--hex", artifact}
+    if str.Len(script) == 0 {
+        // interactive run mode: raw UART streams live on the terminal
+        argv = append(argv, "--interactive")
+        if runforMs > 0 {
+            argv = append(argv, "--runfor")
+            argv = append(argv, strconv.Itoa(runforMs * 1000))
+        }
+        return toolchain.Run(argv)
+    }
+
+    // scripted test mode: compile the TOML script to the runner protocol,
+    // execute, then evaluate expectations against the timestamped log.
+    gpioCount := board.IntValue(prof, "peripherals.gpio_count", 0)
+    adcChannels := board.IntValue(prof, "peripherals.adc_channels", 0)
+    sim, lerr := simrun.LoadScript(script, gpioCount, adcChannels)
+    if str.Len(lerr) > 0 {
+        println(lerr)
+        return 1
+    }
+    protoPath := artifact + ".simproto"
+    if fs.WriteAll(protoPath, sim.protocol).message != "" {
+        println("error: cannot write " + protoPath)
+        return 1
+    }
+    logPath := artifact + ".simlog"
+    argv = append(argv, "--script")
+    argv = append(argv, protoPath)
+    argv = append(argv, "--log")
+    argv = append(argv, logPath)
+    argv = append(argv, "--runfor")
+    argv = append(argv, strconv.Itoa(sim.runforUs))
+    // capture the runner output: in test mode the byte stream is evidence
+    // for the log, not user-facing output, and the UART bytes it carries
+    // would only be noise here
+    _, rc := os.ExecWithOutput(argv)
+    if rc != 0 {
+        println("error: simulation runner failed with status " + strconv.Itoa(rc))
+        return 1
+    }
+    logText, rerr := fs.ReadAll(logPath)
+    if rerr.message != "" {
+        println("error: simulation produced no event log")
+        return 1
+    }
+    if str.Contains(logText, "crash ") {
+        println("sim: FAIL — firmware crashed in simulation")
+        return 1
+    }
+    failures := simrun.EvaluateLog(sim.expects, logText)
+    if len(failures) > 0 {
+        for i := 0; i < len(failures); i = i + 1 {
+            println("sim: FAIL — " + failures[i])
+        }
+        return 1
+    }
+    println("sim: PASS (" + strconv.Itoa(len(sim.expects)) + " expectations)")
+    return 0
+}
+
 // runtimeSourceError verifies that every runtime source file referenced by
 // the board profile exists (relative to root when not absolute) and returns
 // a descriptive error string for the first missing file, or "" if all exist.
@@ -215,6 +298,9 @@ fn main() -> int {
     port := ""
     infoBoard := ""
     capsBoard := ""
+    simulate := false
+    simScript := ""
+    simRunfor := 10000
 
     root := babyhome.Root()
     os.Setenv("BABY_SKINK_HOME", root)
@@ -234,6 +320,14 @@ fn main() -> int {
             checkOnly = true
         } else if a == "--flash" || a == "-flash" {
             flash = true
+        } else if a == "--simulate" || a == "-simulate" {
+            simulate = true
+        } else if (a == "--sim-script" || a == "-sim-script") && i + 1 < len(raw) {
+            i = i + 1
+            simScript = raw[i]
+        } else if (a == "--sim-runfor" || a == "-sim-runfor") && i + 1 < len(raw) {
+            i = i + 1
+            simRunfor = boardtoml.ParseIntText(raw[i])
         } else if (a == "--port" || a == "-port") && i + 1 < len(raw) {
             i = i + 1
             port = raw[i]
@@ -357,6 +451,9 @@ fn main() -> int {
     }
     if flash {
         return runFlash(prof, out, artifact, port)
+    }
+    if simulate {
+        return runSimulate(prof, artifact, root, simScript, simRunfor)
     }
     return 0
 }

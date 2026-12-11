@@ -27,7 +27,7 @@ SKINK_ROOT ?= /home/mark/Projects/skink-lang/skink
 # relinking of the compiler binary because they are not imported by it.
 PKG_SRC := $(filter-out pkg/%_test.skink,$(wildcard pkg/*.skink))
 
-.PHONY: all check test unit coverage clean
+.PHONY: all check test unit coverage sim clean
 
 # Default target: build the baby-skink compiler binary.
 all: baby-skink
@@ -44,6 +44,12 @@ check:
 # invokes these suites, but this target is faster when changing pkg/ code.
 unit:
 	bash tests/unit.sh
+
+# Build the simavr-backed simulation runner. libsimavr is fetched at a
+# pinned commit on first use; everything else in baby-skink works without
+# it, so this target is strictly opt-in.
+sim:
+	bash sim/build.sh
 
 # Run compiler-package unit suites with Skink coverage instrumentation and
 # runtime ABI tests with gcov instrumentation, writing reports under

@@ -1,0 +1,33 @@
+# Copyright 2026 Mark Oxley. All rights reserved.
+#
+# Project: baby-skink — MCU-targeting Skink compiler.
+#          Reuses the canonical Skink frontend, emits portable C99, and
+#          links through each board's direct vendor toolchain.
+#
+# File:    tests/sim/echo.sim.toml
+# Purpose: Simulation test script: UART byte injection from host to firmware.
+# Author:  Mark Oxley
+# Created: 2026
+#
+# SPDX-License-Identifier: MIT
+#
+# See the LICENSE file in the repository root for the full license text.
+# Host-to-firmware UART injection: bytes arrive at the firmware's RX and
+# are reported back. uart_text expands to one byte per millisecond,
+# matching what the physical UART frame timing allows.
+[meta]
+firmware = "tests/sim/echo.skink"
+timeout_ms = 1500
+
+[[input]]
+at_ms = 100
+uart_text = "AB"
+
+[[expect]]
+uart_contains = "ready"
+
+[[expect]]
+uart_contains = "got: 65"
+
+[[expect]]
+uart_contains = "got: 66"
