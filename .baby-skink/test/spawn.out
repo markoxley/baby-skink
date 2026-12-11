@@ -1,1 +1,0 @@
-tests/compilefail/uno_spawn.skink:24:5: error[B102]: spawn requires capability `threads` (not provided by board `uno`)

@@ -33,6 +33,9 @@ data-driven through TOML profiles under `boards/`.
   runs corrupt each other. Harness first, then coverage, strictly in
   sequence. Killing a wrapper shell does not kill its compiler children —
   check for stray `skink`/`clang` processes before restarting.
+- `.baby-skink/` is generated test/coverage scratch output and is deliberately
+  untracked. Do not commit it; the release workflow requires generated files
+  to remain invisible to the clean-tree preflight.
 
 ## Hard rules
 

@@ -1,8 +1,0 @@
-[identity]
-name = "flashwhite"
-extends = "flashfake"
-arch = "host"
-
-[flash]
-command = "   "
-port = "/dev/default0"

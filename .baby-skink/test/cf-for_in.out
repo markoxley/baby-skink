@@ -1,1 +1,0 @@
-tests/compilefail/for_in.skink:23:5: error: for-in loops are not yet implemented in the C emitter

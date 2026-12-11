@@ -1,1 +1,0 @@
-tests/compilefail/interpolated_string.skink:23:13: error: interpolated strings is not yet implemented in the C emitter

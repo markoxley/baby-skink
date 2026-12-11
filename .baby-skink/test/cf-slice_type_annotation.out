@@ -1,2 +1,0 @@
-tests/compilefail/slice_type_annotation.skink 23:5: warning: unused variable "xs"
-tests/compilefail/slice_type_annotation.skink:23:5: error: slices/arrays are not yet implemented in the C emitter

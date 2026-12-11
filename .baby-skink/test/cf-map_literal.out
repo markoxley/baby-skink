@@ -1,2 +1,0 @@
-tests/compilefail/map_literal.skink 23:10: unexpected token in expression (got 'map' "map")
-tests/compilefail/map_literal.skink 23:28: unexpected token in expression (got ':' ":")

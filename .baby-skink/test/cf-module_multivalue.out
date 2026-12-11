@@ -1,1 +1,0 @@
-tests/compilefail/module_multivalue.skink 21:1: unexpected token in declaration (got 'IDENT' "first")

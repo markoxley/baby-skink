@@ -1,1 +1,0 @@
-tests/compilefail/match_statement.skink:25:5: error: match statements are not yet implemented in the C emitter

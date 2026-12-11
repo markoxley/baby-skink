@@ -1,1 +1,0 @@
-tests/compilefail/host_adc.skink:19:1: error: import "mcu/adc" is not supported on board 'host' (no ADC peripheral metadata)

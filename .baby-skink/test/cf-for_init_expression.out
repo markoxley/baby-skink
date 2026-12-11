@@ -1,2 +1,0 @@
-tests/compilefail/for_init_expression.skink:23:9: error: only variable declarations and assignments are supported as for-loop initializers
-tests/compilefail/for_init_expression.skink: error: only assignments are supported as for-loop post statements

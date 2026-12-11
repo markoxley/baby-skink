@@ -1,1 +1,0 @@
-tests/compilefail/sizeof.skink:22:13: error: sizeof is not yet implemented in the C emitter

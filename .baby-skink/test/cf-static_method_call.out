@@ -1,2 +1,0 @@
-tests/compilefail/static_method_call.skink:21:1: error: static method 'Make' is not yet implemented; instance methods require an explicit self receiver of type Helpers or *Helpers
-tests/compilefail/static_method_call.skink:31:25: error: static method calls are not yet implemented in the C emitter

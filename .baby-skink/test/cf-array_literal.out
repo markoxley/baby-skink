@@ -1,3 +1,0 @@
-tests/compilefail/array_literal.skink 22:18: warning: unused variable "xs"
-tests/compilefail/array_literal.skink:22:5: error: type '[]int' is not yet implemented in the C emitter
-tests/compilefail/array_literal.skink:22:11: error: array/slice literals is not yet implemented in the C emitter

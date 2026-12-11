@@ -1,7 +1,0 @@
-[identity]
-name = "missingcc"
-extends = "host"
-arch = "host"
-
-[toolchain]
-cc = "/definitely/missing-baby-skink-cc"

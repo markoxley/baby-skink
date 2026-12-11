@@ -27,13 +27,19 @@ SKINK_ROOT ?= /home/mark/Projects/skink-lang/skink
 # relinking of the compiler binary because they are not imported by it.
 PKG_SRC := $(filter-out pkg/%_test.skink,$(wildcard pkg/*.skink))
 
+# The canonical frontend is compiled into baby-skink, not linked as a
+# runtime dependency. Track its non-test sources as inputs too: otherwise a
+# canonical checker/resolver fix can leave a stale baby-skink binary looking
+# up-to-date merely because no local pkg/*.skink file changed.
+CANONICAL_STD_SRC := $(shell find $(SKINK_ROOT)/std -name '*.skink' ! -name '*_test*.skink' 2>/dev/null)
+
 .PHONY: all check test unit coverage sim package release clean
 
 # Default target: build the baby-skink compiler binary.
 all: baby-skink
 
 # Compile baby_skink.skink (and its pkg/ modules) into ./baby-skink.
-baby-skink: baby_skink.skink $(PKG_SRC)
+baby-skink: baby_skink.skink $(PKG_SRC) $(CANONICAL_STD_SRC)
 	SKINK_HOME="$(SKINK_ROOT)" $(SKINK) -o baby-skink baby_skink.skink
 
 # Type-check the compiler sources without emitting a binary.

@@ -1,1 +1,0 @@
-tests/compilefail/exponentiation.skink:21:12: error: exponentiation is not yet implemented in the C emitter

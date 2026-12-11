@@ -1,1 +1,0 @@
-tests/compilefail/indexing.skink:22:15: error: indexing is not yet implemented in the C emitter

@@ -1,8 +1,0 @@
-name: uno
-mcu: atmega328p
-arch: avr
-family: arduino
-cc: avr-gcc
-entry: main
-artifact: hex
-profile: /home/mark/Projects/skink-lang/tools/baby-skink/boards/arduino/uno.toml

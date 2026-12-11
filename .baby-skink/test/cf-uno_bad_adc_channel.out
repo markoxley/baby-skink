@@ -1,1 +1,0 @@
-tests/compilefail/uno_bad_adc_channel.skink:23:19: error: ADC channel 6 is outside board 'uno' range 0..5

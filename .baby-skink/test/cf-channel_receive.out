@@ -1,3 +1,0 @@
-tests/compilefail/channel_receive.skink:20:5: error: chan is not yet implemented in the C emitter
-tests/compilefail/channel_receive.skink:20:11: error: chan is not yet implemented in the C emitter
-tests/compilefail/channel_receive.skink:21:10: error: channel receive is not yet implemented in the C emitter

@@ -1,1 +1,0 @@
-tests/compilefail/alignof.skink:22:13: error: alignof is not yet implemented in the C emitter

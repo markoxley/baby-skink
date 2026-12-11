@@ -1,1 +1,0 @@
-error: board 'badrt' references missing runtime source: runtime/does-not-exist.c

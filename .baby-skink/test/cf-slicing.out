@@ -1,1 +1,0 @@
-tests/compilefail/slicing.skink:22:18: error: slicing is not yet implemented in the C emitter

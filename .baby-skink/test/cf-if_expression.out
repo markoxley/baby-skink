@@ -1,1 +1,0 @@
-tests/compilefail/if_expression.skink:22:10: error: if expressions is not yet implemented in the C emitter

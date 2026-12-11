@@ -1,1 +1,0 @@
-tests/compilefail/const_block_string.skink:21:1: error: constant 'Greeting' is not a payload-free integer literal

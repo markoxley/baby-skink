@@ -1,1 +1,0 @@
-tests/compilefail/uno_same_quad_pins.skink:23:29: error: quadrature channels must be two distinct pins

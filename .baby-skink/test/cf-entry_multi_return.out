@@ -1,1 +1,0 @@
-tests/compilefail/entry_multi_return.skink:21:1: error: entry function must return int or nothing

@@ -1,1 +1,0 @@
-tests/compilefail/service_declaration.skink:19:1: error: service declarations are not yet implemented in the C emitter

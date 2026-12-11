@@ -1,1 +1,0 @@
-tests/compilefail/static_method.skink:20:1: error: static method 'Make' is not yet implemented; instance methods require an explicit self receiver of type Helpers or *Helpers

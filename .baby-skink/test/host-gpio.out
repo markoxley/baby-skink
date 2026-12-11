@@ -1,1 +1,0 @@
-tests/compilefail/host_gpio.skink:18:1: error: import "mcu/gpio" is not supported on board 'host' (no GPIO peripheral metadata)

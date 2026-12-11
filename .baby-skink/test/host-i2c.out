@@ -1,1 +1,0 @@
-tests/compilefail/host_i2c.skink:19:1: error: import "mcu/i2c" is not supported on board 'host' (no I2C peripheral metadata)

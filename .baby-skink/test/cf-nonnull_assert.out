@@ -1,1 +1,0 @@
-tests/compilefail/nonnull_assert.skink:26:6: error: non-null assertions is not yet implemented in the C emitter

@@ -1,1 +1,0 @@
-tests/compilefail/uno_fs.skink 0:0: cannot resolve import "std/fs"
