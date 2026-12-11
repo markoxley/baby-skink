@@ -17,4 +17,4 @@
 module version
 
 // Version is the semantic release version reported by --version.
-pub const Version = "0.1.0"
+pub const Version = "0.1.1"
