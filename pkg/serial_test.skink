@@ -1,0 +1,94 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler emitting portable C99
+//          and linking through each board's direct vendor toolchain.
+//
+// File:    pkg/serial_test.skink
+// Purpose: Unit tests for serial device-name filtering and monitor helper
+//          lookup in both development and installed resource layouts.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module serial_test
+
+import "std/fs"
+import "std/str"
+import "std/testing"
+import "pkg/serial"
+
+const serialFixtureRoot = ".baby-skink/unit-fixtures/serial-helper"
+
+// mkdirs creates every path segment in turn because fs.Mkdir is not recursive.
+fn mkdirs(p: string) {
+    cur := ""
+    parts := str.Split(p, "/")
+    for i := 0; i < len(parts); i = i + 1 {
+        seg := parts[i]
+        if str.Len(seg) == 0 {
+            continue
+        }
+        if str.Len(cur) == 0 {
+            cur = seg
+        } else {
+            cur = cur + "/" + seg
+        }
+        fs.Mkdir(cur)
+    }
+}
+
+// removeTree best-effort deletes a fixture tree using only std/fs operations.
+fn removeTree(path: string) {
+    if !fs.Exists(path) {
+        return
+    }
+    entries, err := fs.ReadDir(path)
+    if err.message == "" {
+        for i := 0; i < len(entries); i = i + 1 {
+            removeTree(path + "/" + entries[i].Name)
+        }
+    }
+    fs.Remove(path)
+}
+
+// TestLinuxName verifies common Linux serial devices are accepted while
+// legacy ttyS placeholders and unrelated devices are excluded.
+pub fn TestLinuxName() {
+    testing.AssertTrue(serial.LinuxName("ttyACM0"), "USB CDC ACM accepted")
+    testing.AssertTrue(serial.LinuxName("ttyUSB2"), "USB serial accepted")
+    testing.AssertTrue(serial.LinuxName("ttyAMA0"), "Pi UART accepted")
+    testing.AssertTrue(serial.LinuxName("rfcomm0"), "Bluetooth serial accepted")
+    testing.AssertFalse(serial.LinuxName("ttyS0"), "legacy placeholder excluded")
+    testing.AssertFalse(serial.LinuxName("pts"), "unrelated device excluded")
+}
+
+// TestDarwinName verifies macOS callout USB devices and exclusion of tty
+// incoming-side nodes.
+pub fn TestDarwinName() {
+    testing.AssertTrue(serial.DarwinName("cu.usbmodem14101"), "usbmodem accepted")
+    testing.AssertTrue(serial.DarwinName("cu.usbserial-A123"), "usbserial accepted")
+    testing.AssertTrue(serial.DarwinName("cu.wchusbserial1420"), "WCH serial accepted")
+    testing.AssertFalse(serial.DarwinName("tty.usbmodem14101"), "tty side excluded")
+    testing.AssertFalse(serial.DarwinName("cu.Bluetooth-Incoming-Port"), "non-USB excluded")
+}
+
+// TestHelperPathLayouts verifies development and installed helper lookup.
+pub fn TestHelperPathLayouts() {
+    removeTree(serialFixtureRoot)
+    mkdirs(serialFixtureRoot)
+    testing.AssertEqualString("", serial.HelperPath(serialFixtureRoot), "missing helper yields empty path")
+
+    err := fs.WriteAll(serialFixtureRoot + "/baby-skink-serial", "x")
+    testing.AssertEqualString("", err.message, "write direct helper fixture")
+    testing.AssertEqualString(serialFixtureRoot + "/baby-skink-serial", serial.HelperPath(serialFixtureRoot), "development layout found")
+
+    mkdirs(serialFixtureRoot + "/bin")
+    fs.Remove(serialFixtureRoot + "/baby-skink-serial")
+    err = fs.WriteAll(serialFixtureRoot + "/bin/baby-skink-serial", "x")
+    testing.AssertEqualString("", err.message, "write installed helper fixture")
+    testing.AssertEqualString(serialFixtureRoot + "/bin/baby-skink-serial", serial.HelperPath(serialFixtureRoot), "installed layout found")
+    removeTree(serialFixtureRoot)
+}

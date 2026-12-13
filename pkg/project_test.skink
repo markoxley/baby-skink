@@ -1,0 +1,182 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler emitting portable C99
+//          and linking through each board's direct vendor toolchain.
+//
+// File:    pkg/project_test.skink
+// Purpose: Unit tests for tolerant skink.toml project discovery and parsing:
+//          Baby-Skink section detection, board/port/baud and package entry
+//          extraction, comments and quoted '#', unrelated Scales sections,
+//          validation errors, nearest-manifest discovery, and host-manifest
+//          shadowing of parent Baby-Skink projects.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+
+module project_test
+
+import "std/fs"
+import "std/os"
+import "std/str"
+import "std/testing"
+import "pkg/project"
+
+const projectFixtureRoot = ".baby-skink/unit-fixtures/project"
+
+// mkdirs creates every path segment in turn because fs.Mkdir is not recursive.
+fn mkdirs(p: string) {
+    cur := ""
+    if str.StartsWith(p, "/") {
+        cur = "/"
+    }
+    parts := str.Split(p, "/")
+    for i := 0; i < len(parts); i = i + 1 {
+        seg := parts[i]
+        if str.Len(seg) == 0 {
+            continue
+        }
+        if str.Equal(cur, "/") || str.Len(cur) == 0 {
+            cur = cur + seg
+        } else {
+            cur = cur + "/" + seg
+        }
+        fs.Mkdir(cur)
+    }
+}
+
+// removeTree best-effort deletes a fixture tree using only std/fs operations.
+fn removeTree(path: string) {
+    if !fs.Exists(path) {
+        return
+    }
+    entries, err := fs.ReadDir(path)
+    if err.message == "" {
+        for i := 0; i < len(entries); i = i + 1 {
+            removeTree(path + "/" + entries[i].Name)
+        }
+    }
+    fs.Remove(path)
+}
+
+// writeProjectFixture writes one fixture file and records a test failure if it fails.
+fn writeProjectFixture(path: string, content: string) {
+    err := fs.WriteAll(path, content)
+    testing.AssertEqualString("", err.message, "write fixture " + path)
+}
+
+// prepareProjectFixture recreates the test fixture root.
+fn prepareProjectFixture() {
+    removeTree(projectFixtureRoot)
+    mkdirs(projectFixtureRoot)
+}
+
+// TestParseBabyProject verifies extraction of the complete initial manifest
+// contract, including a quoted '#' character and comments outside strings.
+pub fn TestParseBabyProject() {
+    text := "# project comment\n" +
+        "[package]\n" +
+        "name = \"demo\"\n" +
+        "entry = \"src/main.skink\" # entry comment\n\n" +
+        "[target]\n" +
+        "env = \"bare-metal\"\n\n" +
+        "[baby-skink]\n" +
+        "board = \"uno\"\n" +
+        "port = \"/dev/ttyACM0#hidden\"\n" +
+        "baud = 57600 # serial speed\n"
+    p, err := project.Parse(text)
+    testing.AssertEqualString("", err, "valid project parses")
+    testing.AssertTrue(p.Baby, "baby section detected")
+    testing.AssertEqualString("uno", p.Board, "board parsed")
+    testing.AssertEqualString("/dev/ttyACM0#hidden", p.Port, "quoted hash preserved")
+    testing.AssertEqualInt(57600, p.Baud, "baud parsed")
+    testing.AssertEqualString("src/main.skink", p.Entry, "package entry parsed")
+}
+
+// TestParseIgnoresUnrelatedRichManifest verifies Scales/package-manager data
+// is tolerated even when it uses syntax outside baby-skink's small subset.
+pub fn TestParseIgnoresUnrelatedRichManifest() {
+    text := "[dependencies]\n" +
+        "\"mod/example/lib\" = { version = \"^1.0.0\", target = \"no-std\" }\n\n" +
+        "[[package]]\n" +
+        "name = \"not-a-project-section\"\n\n" +
+        "[baby-skink]\n" +
+        "board = \"nano\"\n"
+    p, err := project.Parse(text)
+    testing.AssertEqualString("", err, "rich unrelated sections tolerated")
+    testing.AssertTrue(p.Baby, "baby section still detected")
+    testing.AssertEqualString("nano", p.Board, "board parsed")
+}
+
+// TestParseHostManifest verifies a manifest without [baby-skink] is valid but
+// does not mark the subtree as an embedded project.
+pub fn TestParseHostManifest() {
+    p, err := project.Parse("[package]\nentry = \"main.skink\"\n")
+    testing.AssertEqualString("", err, "host manifest parses")
+    testing.AssertFalse(p.Baby, "host manifest is not baby")
+    testing.AssertEqualString("main.skink", p.Entry, "entry still available")
+}
+
+// TestParseValidationErrors verifies malformed recognized keys and duplicate
+// assignments produce line-numbered errors.
+pub fn TestParseValidationErrors() {
+    _, err := project.Parse("[baby-skink]\nboard = uno\n")
+    testing.AssertEqualString("line 2: expected quoted string for key: board", err, "unquoted board rejected")
+
+    _, err = project.Parse("[baby-skink]\nbaud = fast\n")
+    testing.AssertEqualString("line 2: expected positive integer for key: baud", err, "text baud rejected")
+
+    _, err = project.Parse("[baby-skink]\nboard = \"uno\"\nboard = \"nano\"\n")
+    testing.AssertEqualString("line 3: duplicate key: board", err, "duplicate board rejected")
+}
+
+// TestFindNearestAndShadowing verifies discovery stops at the nearest
+// skink.toml: a host-only child project shadows a Baby-Skink parent, while a
+// child without a manifest inherits the parent project.
+pub fn TestFindNearestAndShadowing() {
+    prepareProjectFixture()
+    parent := projectFixtureRoot + "/parent"
+    child := parent + "/child"
+    grand := child + "/grand"
+    mkdirs(grand)
+    writeProjectFixture(parent + "/skink.toml", "[baby-skink]\nboard = \"uno\"\nport = \"/dev/parent\"\n")
+    writeProjectFixture(child + "/skink.toml", "[package]\nentry = \"host.skink\"\n")
+
+    p, err := project.Find(grand)
+    testing.AssertEqualString("", err, "nearest manifest loads")
+    testing.AssertTrue(p.Found, "nearest manifest found")
+    testing.AssertFalse(p.Baby, "host child shadows baby parent")
+    testing.AssertEqualString("host.skink", p.Entry, "child package entry parsed")
+
+    fs.Remove(child + "/skink.toml")
+    p, err = project.Find(grand)
+    testing.AssertEqualString("", err, "parent manifest loads")
+    testing.AssertTrue(p.Baby, "parent baby project inherited")
+    testing.AssertEqualString("uno", p.Board, "parent board parsed")
+    testing.AssertTrue(str.EndsWith(p.ManifestPath, parent + "/skink.toml") || str.Contains(p.ManifestPath, parent + "/skink.toml"), "parent manifest path recorded")
+
+    removeTree(projectFixtureRoot)
+}
+
+// TestFindNoManifest verifies absence is a clean not-found result rather
+// than an error.
+pub fn TestFindNoManifest() {
+    prepareProjectFixture()
+    isolated := projectFixtureRoot + "/isolated"
+    mkdirs(isolated)
+    cwd := os.Getwd()
+    // The fixture is inside the baby-skink repository, whose root itself has
+    // no skink.toml at the time of writing. If one is introduced later this
+    // test remains meaningful only for direct Parse coverage, so use a path
+    // below /tmp where no project ancestors are expected.
+    tmp := "/tmp/baby-skink-project-test-none"
+    removeTree(tmp)
+    mkdirs(tmp)
+    p, err := project.Find(tmp)
+    testing.AssertEqualString("", err, "lookup without manifest is not an error")
+    testing.AssertFalse(p.Found, "no manifest found outside repository: cwd " + cwd)
+    removeTree(tmp)
+    removeTree(projectFixtureRoot)
+}

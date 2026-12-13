@@ -155,6 +155,7 @@ firmware against them.
 | **[docs/user-guide.md](docs/user-guide.md)** | comprehensive guide to writing, building, flashing, and debugging MCU firmware — start here |
 | [docs/language-support.md](docs/language-support.md) | exact matrix of supported vs. rejected language constructs |
 | [docs/boards.md](docs/boards.md) | board profile schema, inheritance, capabilities, flash commands |
+| [docs/project-manifest.md](docs/project-manifest.md) | `skink.toml` project contract, editor integration commands, serial monitor |
 | [docs/simulator.md](docs/simulator.md) | simavr-backed simulation: run mode, scripted behavioral tests, script format reference |
 | [docs/toolchains.md](docs/toolchains.md) | AVR toolchain setup, artifacts, flashing details |
 | [docs/runtime.md](docs/runtime.md) | runtime ABI, string representation, ARC memory model |
@@ -183,7 +184,7 @@ cross-build archives are not yet generated.
 
 Current state of the test suite:
 
-- **134 compiler unit tests**, all passing;
+- **143 compiler unit tests**, all passing;
 - **180 end-to-end harness checks**, all passing — including real
   cross-compiles of the Uno and Mega2560 blink/serial examples, ELF/HEX
   artifact inspection, simulation suites, and an offline release/install

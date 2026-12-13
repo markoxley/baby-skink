@@ -262,6 +262,7 @@ if ! tar -xzf "$ARCHIVE_PATH" -C "$STAGING" --no-same-owner --no-same-permission
 fi
 
 [[ -f "${STAGING}/baby-skink" ]] || fail "Archive has no baby-skink executable"
+[[ -f "${STAGING}/baby-skink-serial" ]] || fail "Archive has no baby-skink-serial executable"
 for dir in boards home runtime sim; do
     [[ -d "${STAGING}/${dir}" ]] || fail "Archive is incomplete: missing ${dir}/"
 done
@@ -294,11 +295,12 @@ fi
 info "Installing to $BABY_SKINK_PREFIX"
 mkdir -p "${BABY_SKINK_PREFIX}/bin"
 cp -f "${STAGING}/baby-skink" "${BABY_SKINK_PREFIX}/bin/baby-skink"
-chmod 755 "${BABY_SKINK_PREFIX}/bin/baby-skink"
+cp -f "${STAGING}/baby-skink-serial" "${BABY_SKINK_PREFIX}/bin/baby-skink-serial"
+chmod 755 "${BABY_SKINK_PREFIX}/bin/baby-skink" "${BABY_SKINK_PREFIX}/bin/baby-skink-serial"
 # Replace each versioned resource tree wholesale. Leaving old runtime or
 # board files behind would recreate the binary/stdlib skew class that a
 # release installer is specifically supposed to prevent.
-for dir in boards home runtime sim docs examples; do
+for dir in boards home runtime sim docs examples serial; do
     if [[ -d "${STAGING}/${dir}" ]]; then
         rm -rf "${BABY_SKINK_PREFIX:?}/${dir}"
         cp -R "${STAGING}/${dir}" "${BABY_SKINK_PREFIX}/${dir}"
@@ -315,6 +317,9 @@ BIN="${BABY_SKINK_PREFIX}/bin/baby-skink"
 env -u BABY_SKINK_HOME "$BIN" --version >/dev/null 2>&1 || fail "Installed compiler cannot execute"
 env -u BABY_SKINK_HOME "$BIN" --board-info uno | grep -Fx 'mcu: atmega328p' >/dev/null || \
     fail "Installed compiler cannot locate the bundled board profiles"
+[[ -x "${BABY_SKINK_PREFIX}/bin/baby-skink-serial" ]] || fail "Installed serial monitor helper is missing"
+[[ "$(env -u BABY_SKINK_HOME "$BIN" --print-module-home)" == "${BABY_SKINK_PREFIX}/home" ]] || \
+    fail "Installed compiler cannot locate the bundled module overlay"
 
 # The smoke check is intentionally a real compilation: --version alone does
 # not prove that home/, runtime/, and board profiles were installed at the

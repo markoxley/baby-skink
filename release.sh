@@ -125,7 +125,7 @@ write_version
 info "Version: $VERSION ($TARGET)"
 
 info "Building compiler"
-make -C "$SCRIPT_DIR" baby-skink
+make -C "$SCRIPT_DIR" baby-skink baby-skink-serial
 if [[ "$RUN_TESTS" -eq 1 ]]; then
     info "Type-checking and running the complete harness"
     make -C "$SCRIPT_DIR" check
@@ -142,8 +142,9 @@ trap 'rm -rf "$STAGING"' EXIT
 
 info "Staging complete installation image"
 cp "${SCRIPT_DIR}/baby-skink" "$STAGING/"
-chmod 755 "${STAGING}/baby-skink"
-for dir in boards home runtime docs examples; do
+cp "${SCRIPT_DIR}/baby-skink-serial" "$STAGING/"
+chmod 755 "${STAGING}/baby-skink" "${STAGING}/baby-skink-serial"
+for dir in boards home runtime docs examples serial; do
     cp -R "${SCRIPT_DIR}/${dir}" "${STAGING}/${dir}"
 done
 mkdir "${STAGING}/sim"
@@ -160,6 +161,9 @@ env -u BABY_SKINK_HOME "${STAGING}/baby-skink" --version | grep -Fx "baby-skink 
     fail "Staged compiler cannot report its version"
 env -u BABY_SKINK_HOME "${STAGING}/baby-skink" --board-info uno | grep -Fx 'mcu: atmega328p' >/dev/null || \
     fail "Staged compiler cannot locate its board profiles"
+[[ -x "${STAGING}/baby-skink-serial" ]] || fail "Staged serial monitor helper is missing"
+[[ "$(env -u BABY_SKINK_HOME "${STAGING}/baby-skink" --print-module-home)" == "${STAGING}/home" ]] || \
+    fail "Staged compiler cannot locate its module overlay"
 
 mkdir -p "$OUTPUT_DIR"
 ARCHIVE_NAME="baby-skink-${VERSION}-${TARGET}.tar.gz"

@@ -27,6 +27,8 @@ import "pkg/frontend"
 import "pkg/emit_c"
 import "pkg/toolchain"
 import "pkg/simrun"
+import "pkg/project"
+import "pkg/serial"
 import "pkg/version"
 
 // usage prints the command-line synopsis and returns a non-zero exit
@@ -36,6 +38,9 @@ fn usage() -> int {
     println("       baby-skink --list-boards")
     println("       baby-skink --board-info <name>")
     println("       baby-skink --list-caps <name>")
+    println("       baby-skink --list-ports")
+    println("       baby-skink --print-module-home")
+    println("       baby-skink --monitor [--port <dev>] [--baud <n>]")
     println("       baby-skink --version")
     return 1
 }
@@ -256,16 +261,83 @@ fn sizeError(prof: board.Board, elf: string) -> string {
 }
 
 // printBoardInfo prints the key fields of a board profile for the
-// --board-info command.
+// --board-info command. The line-oriented key/value format is stable enough
+// for editor integrations while remaining useful to humans.
 fn printBoardInfo(prof: board.Board) {
     println("name: " + prof.Name)
     println("mcu: " + prof.MCU)
     println("arch: " + prof.Arch)
     println("family: " + prof.Family)
+    println("vendor: " + prof.Vendor)
     println("cc: " + prof.CC)
     println("entry: " + prof.Entry)
     println("artifact: " + prof.ArtifactFormat)
+    println("flash_tool: " + prof.FlashTool)
+    println("flash_bytes: " + strconv.Itoa(prof.FlashBytes))
+    println("ram_bytes: " + strconv.Itoa(prof.RAMBytes))
+    println("cpu_hz: " + strconv.Itoa(prof.CPUHz))
+    println("simulator_core: " + board.Value(prof, "simulator.core", ""))
     println("profile: " + prof.File)
+}
+
+// dirOfPath returns the directory portion of a source path, or "." when the
+// path has no directory component.
+fn dirOfPath(path: string) -> string {
+    idx := str.LastIndexOf(path, "/")
+    if idx < 0 {
+        return "."
+    }
+    if idx == 0 {
+        return "/"
+    }
+    return str.Substr(path, 0, idx)
+}
+
+// joinProjectPath resolves a manifest-relative path against the project
+// root. Absolute paths are returned unchanged.
+fn joinProjectPath(root: string, value: string) -> string {
+    if str.StartsWith(value, "/") {
+        return value
+    }
+    return root + "/" + value
+}
+
+// mkdirs creates every missing path segment because std/fs.Mkdir is not
+// recursive. Existing directories are ignored.
+fn mkdirs(path: string) -> bool {
+    cur := ""
+    if str.StartsWith(path, "/") {
+        cur = "/"
+    }
+    parts := str.Split(path, "/")
+    for i := 0; i < len(parts); i = i + 1 {
+        seg := parts[i]
+        if str.Len(seg) == 0 {
+            continue
+        }
+        if str.Equal(cur, "/") || str.Len(cur) == 0 {
+            cur = cur + seg
+        } else {
+            cur = cur + "/" + seg
+        }
+        if !fs.IsDir(cur) {
+            err := fs.Mkdir(cur)
+            if err.message != "" && !fs.IsDir(cur) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// ensureOutputDir creates the parent directory for an output artifact when
+// one is present in the path.
+fn ensureOutputDir(path: string) -> bool {
+    dir := dirOfPath(path)
+    if str.Equal(dir, ".") || str.Equal(dir, "/") {
+        return true
+    }
+    return mkdirs(dir)
 }
 
 // boolText renders a boolean as the string "true" or "false".
@@ -285,14 +357,20 @@ fn printCaps(prof: board.Board) {
 }
 
 // main is the baby-skink driver entry point: it parses command-line flags,
-// handles the informational commands (--list-boards, --board-info,
-// --list-caps), compiles the entry source file through the frontend and C
-// emitter, invokes the board's C toolchain, enforces the board's memory
-// budgets, produces the requested artifact format, and optionally flashes it.
+// handles informational and serial-monitor commands, discovers the nearest
+// project manifest, compiles the entry source file through the frontend and
+// C emitter, invokes the board's C toolchain, enforces memory budgets,
+// produces the requested artifact format, and optionally flashes or simulates it.
 fn main() -> int {
     boardName := "host"
     out := "a.out"
     entry := ""
+    baud := 115200
+    boardExplicit := false
+    outExplicit := false
+    portExplicit := false
+    baudExplicit := false
+    entryExplicit := false
     emitC := false
     checkOnly := false
     listBoards := false
@@ -304,6 +382,9 @@ fn main() -> int {
     simulate := false
     simScript := ""
     simRunfor := 10000
+    listPorts := false
+    printModuleHome := false
+    monitorMode := false
 
     root := babyhome.Root()
     os.Setenv("BABY_SKINK_HOME", root)
@@ -314,9 +395,11 @@ fn main() -> int {
         if (a == "-board" || a == "--board") && i + 1 < len(raw) {
             i = i + 1
             boardName = raw[i]
+            boardExplicit = true
         } else if (a == "-o" || a == "--output") && i + 1 < len(raw) {
             i = i + 1
             out = raw[i]
+            outExplicit = true
         } else if a == "-emit-c" || a == "--emit-c" {
             emitC = true
         } else if a == "-check" || a == "--check" {
@@ -334,6 +417,22 @@ fn main() -> int {
         } else if (a == "--port" || a == "-port") && i + 1 < len(raw) {
             i = i + 1
             port = raw[i]
+            portExplicit = true
+        } else if (a == "--baud" || a == "-baud") && i + 1 < len(raw) {
+            i = i + 1
+            parsedBaud, baudOK := strconv.ParseInt(raw[i])
+            if !baudOK || parsedBaud <= 0 {
+                println("error: --baud requires a positive integer")
+                return 1
+            }
+            baud = parsedBaud
+            baudExplicit = true
+        } else if a == "--monitor" || a == "-monitor" {
+            monitorMode = true
+        } else if a == "--list-ports" || a == "-list-ports" {
+            listPorts = true
+        } else if a == "--print-module-home" || a == "-print-module-home" {
+            printModuleHome = true
         } else if a == "-h" || a == "--help" || a == "help" {
             return usage()
         } else if a == "-v" || a == "-version" || a == "--version" {
@@ -348,6 +447,7 @@ fn main() -> int {
             capsBoard = raw[i]
         } else {
             entry = a
+            entryExplicit = true
         }
     }
 
@@ -355,10 +455,21 @@ fn main() -> int {
         println("baby-skink " + version.Version)
         return 0
     }
+    if printModuleHome {
+        println(babyhome.ModuleHome())
+        return 0
+    }
     if listBoards {
         names := board.Boards()
         for i := 0; i < len(names); i = i + 1 {
             println(names[i])
+        }
+        return 0
+    }
+    if listPorts {
+        ports := serial.ListPorts()
+        for i := 0; i < len(ports); i = i + 1 {
+            println(ports[i])
         }
         return 0
     }
@@ -380,6 +491,63 @@ fn main() -> int {
         printCaps(prof)
         return 0
     }
+
+    if monitorMode && entryExplicit {
+        println("error: --monitor is a standalone command and does not take a source file")
+        return 1
+    }
+
+    // Discover the nearest project manifest before deciding whether an entry
+    // argument is required. For an explicit source file the search starts in
+    // that file's directory; otherwise it starts in the current directory.
+    startDir := os.Getwd()
+    if entryExplicit {
+        startDir = dirOfPath(entry)
+    }
+    proj, projectErr := project.Find(startDir)
+    if str.Len(projectErr) > 0 {
+        println("error: " + projectErr)
+        return 1
+    }
+    if proj.Found && proj.Baby {
+        if !boardExplicit {
+            if str.Len(proj.Board) == 0 {
+                println("error: " + proj.ManifestPath + ": [baby-skink].board is required")
+                return 1
+            }
+            boardName = proj.Board
+        }
+        if !portExplicit {
+            port = proj.Port
+        }
+        if !baudExplicit && proj.Baud > 0 {
+            baud = proj.Baud
+        }
+        if !entryExplicit {
+            entryName := proj.Entry
+            if str.Len(entryName) == 0 {
+                entryName = "main.skink"
+            }
+            entry = joinProjectPath(proj.Root, entryName)
+        }
+        if !outExplicit {
+            out = proj.Root + "/.baby-skink/build/firmware"
+        }
+    }
+
+    if monitorMode {
+        if str.Len(port) == 0 {
+            println("error: no serial port supplied; use --port <dev> or set [baby-skink].port in skink.toml")
+            return 1
+        }
+        helper := serial.HelperPath(root)
+        if str.Len(helper) == 0 {
+            println("error: serial monitor helper not found beside the baby-skink installation")
+            return 1
+        }
+        return toolchain.Run([]string{helper, port, strconv.Itoa(baud)})
+    }
+
     if str.Len(entry) == 0 {
         return usage()
     }
@@ -420,6 +588,10 @@ fn main() -> int {
         return 1
     }
 
+    if !ensureOutputDir(out) {
+        println("error: cannot create output directory for " + out)
+        return 1
+    }
     cpath := out + ".c"
     werr := fs.WriteAll(cpath, csrc)
     if werr.message != "" {

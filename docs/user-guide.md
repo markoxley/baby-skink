@@ -135,9 +135,15 @@ With an Uno connected:
 ./baby-skink --board uno --flash --port /dev/ttyACM0 -o blink examples/uno/blink.skink
 ```
 
-The onboard LED should blink at 1 Hz. Open a serial monitor at **115200 baud**
-(for example `avrdude`'s companion tools, `minicom`, or the Arduino IDE
-monitor) when trying the serial examples.
+The onboard LED should blink at 1 Hz. Open the built-in serial monitor at **115200 baud**:
+
+```bash
+./baby-skink --monitor --port /dev/ttyACM0 --baud 115200
+```
+
+Close the monitor before flashing; one process normally owns a serial device
+at a time. `minicom`, the Arduino IDE monitor, or another terminal program
+can be used instead when preferred.
 
 ## 3. Command-line reference
 
@@ -147,6 +153,9 @@ baby-skink [--board <name>] [-o <out>] [--check] [--emit-c] [--flash] [--port <d
 baby-skink --list-boards
 baby-skink --board-info <name>
 baby-skink --list-caps <name>
+baby-skink --list-ports
+baby-skink --print-module-home
+baby-skink --monitor [--port <dev>] [--baud <n>]
 baby-skink --version
 ```
 
@@ -164,8 +173,10 @@ baby-skink --version
   system.
 - `--flash` — after a successful build, run the board profile's flash
   command (avrdude for Arduino boards).
-- `--port <dev>` — serial device for `--flash`, overriding the profile's
-  default port.
+- `--port <dev>` — serial device for `--flash` or `--monitor`, overriding
+  the profile's default port and the project manifest's port.
+- `--baud <n>` — serial monitor baud rate (default 115200, or
+  `[baby-skink].baud` in a project manifest).
 - `--simulate` — after a successful build, execute the artifact in the
   simavr-backed simulator instead of flashing. See §23.
 - `--sim-script <file>` — run the simulation under a TOML stimulus/
@@ -174,9 +185,26 @@ baby-skink --version
   (default 10000 ms; scripted tests derive their budget from the script).
 - `--version` / `-version` / `-v` — print the release version compiled into the binary.
 - `--list-boards` — list every discovered board profile.
-- `--board-info <name>` — show key facts about one board.
+- `--board-info <name>` — show key facts about one board in stable
+  line-oriented `key: value` form.
 - `--list-caps <name>` — show the board's capability flags, which decide
   which language features are available.
+- `--list-ports` — list likely serial devices, one path per line. Empty
+  output means no device was found and is not an error.
+- `--print-module-home` — print the Baby-Skink module overlay root used by
+  editor/language-server integrations.
+- `--monitor` — open the bidirectional serial monitor. In a project it uses
+  `[baby-skink].port` and `[baby-skink].baud`; otherwise pass `--port` and
+  optionally `--baud`.
+
+### Project mode
+
+When the nearest ancestor `skink.toml` contains `[baby-skink]`, the manifest
+supplies the board, entry file, port, baud rate, and default output location.
+Inside such a project, `baby-skink` with no source argument builds
+`[package].entry` (or `main.skink`) for `[baby-skink].board`, writing beneath
+`.baby-skink/build/`. Explicit flags and source paths override the manifest
+for one invocation. See `docs/project-manifest.md` for the complete contract.
 
 ## 4. How a baby-skink program is structured
 
@@ -945,7 +973,7 @@ device name (`/dev/ttyACM*` vs `/dev/ttyUSB*`), add yourself to the
 profile as in §20.
 
 **Program compiles but nothing appears on the serial monitor** — baud must
-be 115200, and remember output is CRLF-terminated. If you re-initialized the
+be 115200 (or the value passed to `uart.Init`/`--baud`), and remember output is CRLF-terminated. If you re-initialized the
 UART with `uart.Init`, use that rate instead.
 
 **Flash or RAM overflow at link time** — the `avr-size` enforcement is doing

@@ -205,6 +205,109 @@ else
     cat .baby-skink/test/unknown-caps.out >&2 || true
 fi
 
+# ---- project manifest and editor-facing CLI contract -------------------
+# Project mode is the extension's build contract: no source or board arguments
+# are needed inside a folder whose nearest skink.toml contains [baby-skink].
+projroot=".baby-skink/test/project-host"
+mkdir -p "$projroot"
+cat >"$projroot/skink.toml" <<'EOF_PROJECT_TOML'
+[package]
+name = "project-host"
+entry = "main.skink"
+
+[baby-skink]
+board = "host"
+port = ""
+baud = 115200
+EOF_PROJECT_TOML
+cat >"$projroot/main.skink" <<'EOF_PROJECT_SKINK'
+module main
+import "std/io"
+fn main() -> int {
+    io.PrintLine("project harness hello")
+    return 0
+}
+EOF_PROJECT_SKINK
+
+if (cd "$projroot" && "$root/baby-skink" >build.log 2>&1) && \
+   [ -x "$projroot/.baby-skink/build/firmware" ] && \
+   "$projroot/.baby-skink/build/firmware" >"$projroot/run.out" && \
+   printf 'project harness hello\n' | cmp -s - "$projroot/run.out"; then
+    ok "project build uses manifest board and default output"
+else
+    bad "project build uses manifest board and default output"
+    cat "$projroot/build.log" >&2 || true
+fi
+
+if (cd "$projroot" && ! "$root/baby-skink" --board definitely-missing >override.log 2>&1) && \
+   grep -q '^unknown board: definitely-missing' "$projroot/override.log"; then
+    ok "explicit board flag overrides project board"
+else
+    bad "explicit board flag overrides project board"
+    cat "$projroot/override.log" >&2 || true
+fi
+
+badproj=".baby-skink/test/project-missing-board"
+mkdir -p "$badproj"
+cat >"$badproj/skink.toml" <<'EOF_BAD_TOML'
+[baby-skink]
+port = ""
+EOF_BAD_TOML
+cat >"$badproj/main.skink" <<'EOF_BAD_SKINK'
+module main
+fn main() -> int { return 0 }
+EOF_BAD_SKINK
+if (cd "$badproj" && ! "$root/baby-skink" --check >build.log 2>&1) && \
+   grep -q '\[baby-skink\]\.board is required' "$badproj/build.log"; then
+    ok "baby project without board is an actionable error"
+else
+    bad "baby project without board is an actionable error"
+    cat "$badproj/build.log" >&2 || true
+fi
+
+if env -u BABY_SKINK_HOME ./baby-skink --print-module-home >.baby-skink/test/module-home.out && \
+   printf '%s\n' "$root/home" | cmp -s - .baby-skink/test/module-home.out; then
+    ok "print-module-home reports the development overlay root"
+else
+    bad "print-module-home reports the development overlay root"
+    cat .baby-skink/test/module-home.out >&2 || true
+fi
+
+if ./baby-skink --board-info uno >.baby-skink/test/uno-info-editor.out && \
+   grep -q '^vendor: Arduino$' .baby-skink/test/uno-info-editor.out && \
+   grep -q '^flash_tool: avrdude$' .baby-skink/test/uno-info-editor.out && \
+   grep -q '^cpu_hz: 16000000$' .baby-skink/test/uno-info-editor.out && \
+   grep -q '^simulator_core: atmega328p$' .baby-skink/test/uno-info-editor.out; then
+    ok "board-info exposes editor metadata"
+else
+    bad "board-info exposes editor metadata"
+    cat .baby-skink/test/uno-info-editor.out >&2 || true
+fi
+
+if ./baby-skink --list-ports >.baby-skink/test/ports.out 2>.baby-skink/test/ports.err; then
+    ok "list-ports succeeds even when no serial device is attached"
+else
+    bad "list-ports succeeds even when no serial device is attached"
+    cat .baby-skink/test/ports.err >&2 || true
+fi
+
+if [ -x ./baby-skink-serial ]; then
+    ok "serial monitor helper builds beside the compiler"
+else
+    bad "serial monitor helper builds beside the compiler"
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+    if BABY_SKINK_SERIAL="$root/baby-skink-serial" python3 tests/serial_test.py >.baby-skink/test/serial-pty.log 2>&1; then
+        ok "serial monitor helper copies bytes bidirectionally over a PTY"
+    else
+        bad "serial monitor helper copies bytes bidirectionally over a PTY"
+        cat .baby-skink/test/serial-pty.log >&2 || true
+    fi
+else
+    echo "ok serial monitor PTY test skipped (python3 not installed)"
+fi
+
 # ---- host end-to-end compilation ------------------------------------
 # Each test compiles a tests/language (or examples) program for the host
 # board, runs it, and compares stdout byte-for-byte with `cmp -s` against

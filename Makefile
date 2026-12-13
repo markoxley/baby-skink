@@ -36,11 +36,17 @@ CANONICAL_STD_SRC := $(shell find $(SKINK_ROOT)/std -name '*.skink' ! -name '*_t
 .PHONY: all check test unit coverage sim package release clean
 
 # Default target: build the baby-skink compiler binary.
-all: baby-skink
+all: baby-skink baby-skink-serial
 
 # Compile baby_skink.skink (and its pkg/ modules) into ./baby-skink.
 baby-skink: baby_skink.skink $(PKG_SRC) $(CANONICAL_STD_SRC)
 	SKINK_HOME="$(SKINK_ROOT)" $(SKINK) -o baby-skink baby_skink.skink
+
+# Compile the small POSIX serial-monitor helper. It is intentionally a
+# separate executable: the compiler driver locates it in either the
+# development root or the installed <prefix>/bin layout.
+baby-skink-serial: serial/serialmon.c
+	cc -std=c99 -Wall -Wextra -Werror -O2 -o $@ $<
 
 # Type-check the compiler sources without emitting a binary.
 check:
@@ -73,10 +79,10 @@ coverage:
 	RT_COV=1 bash tests/runtime.sh
 
 # Build the compiler, then run the smoke/regression harness.
-test: baby-skink
+test: baby-skink baby-skink-serial
 	bash tests/harness.sh
 
 # Remove the built binary and cached build artifacts.
 clean:
-	rm -f baby-skink
+	rm -f baby-skink baby-skink-serial
 	rm -rf .baby-skink/build

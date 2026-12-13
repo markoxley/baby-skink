@@ -1,0 +1,98 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/serial.skink
+// Purpose: Serial-port discovery and serial-monitor helper lookup for the
+//          Linux/macOS hosts supported by baby-skink.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// serial.skink — serial device enumeration and monitor helper discovery.
+module serial
+
+import "std/fs"
+import "std/runtime"
+import "std/sort"
+import "std/str"
+
+// LinuxName reports whether a /dev basename is a plausible USB/serial device.
+// ttyS* nodes are deliberately excluded because most PCs expose many unconnected
+// legacy UART placeholders, which would make the picker noisy and misleading.
+pub fn LinuxName(name: string) -> bool {
+    return str.StartsWith(name, "ttyACM") || str.StartsWith(name, "ttyUSB") || str.StartsWith(name, "ttyAMA") || str.StartsWith(name, "rfcomm")
+}
+
+// DarwinName reports whether a /dev basename is a macOS USB serial callout
+// device. cu.* is preferred over tty.* because callout devices do not wait
+// for carrier detect when opened.
+pub fn DarwinName(name: string) -> bool {
+    lower := str.ToLower(name)
+    return str.StartsWith(lower, "cu.") && str.Contains(lower, "usb")
+}
+
+// appendMatches appends full paths for entries in dir whose names satisfy the
+// platform predicate. Missing/unreadable directories produce no matches.
+fn appendMatches(dir: string, linux: bool) -> []string {
+    var out []string
+    entries, err := fs.ReadDir(dir)
+    if err.message != "" {
+        return out
+    }
+    for i := 0; i < len(entries); i = i + 1 {
+        name := entries[i].Name
+        matched := false
+        if linux {
+            matched = LinuxName(name)
+        } else {
+            matched = DarwinName(name)
+        }
+        if matched {
+            out = append(out, dir + "/" + name)
+        }
+    }
+    return out
+}
+
+// ListPorts returns sorted serial-device paths for the current platform. On
+// Linux, persistent /dev/serial/by-id symlinks are preferred when udev provides
+// them; otherwise the conventional device nodes are scanned. Empty output is
+// a valid successful result when no device is attached.
+pub fn ListPorts() -> []string {
+    var out []string
+    osName := runtime.OS()
+    if str.Equal(osName, "linux") {
+        entries, err := fs.ReadDir("/dev/serial/by-id")
+        if err.message == "" && len(entries) > 0 {
+            for i := 0; i < len(entries); i = i + 1 {
+                out = append(out, "/dev/serial/by-id/" + entries[i].Name)
+            }
+        } else {
+            out = appendMatches("/dev", true)
+        }
+    } else if str.Equal(osName, "darwin") {
+        out = appendMatches("/dev", false)
+    }
+    sort.SortStrings(out)
+    return out
+}
+
+// HelperPath locates the monitor helper in both supported resource layouts:
+// development/staged archives keep it beside baby-skink at the resource root,
+// while installations place it in <prefix>/bin beside the compiler executable.
+pub fn HelperPath(root: string) -> string {
+    direct := root + "/baby-skink-serial"
+    if fs.IsFile(direct) {
+        return direct
+    }
+    installed := root + "/bin/baby-skink-serial"
+    if fs.IsFile(installed) {
+        return installed
+    }
+    return ""
+}

@@ -1,0 +1,276 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: baby-skink — MCU-targeting Skink compiler.
+//          Reuses the canonical Skink frontend, emits portable C99, and
+//          links through each board's direct vendor toolchain.
+//
+// File:    pkg/project.skink
+// Purpose: Discover and parse the Baby-Skink parts of a project's
+//          skink.toml without rejecting unrelated manifest sections.
+// Author:  Mark Oxley
+// Created: 2026
+//
+// SPDX-License-Identifier: MIT
+//
+// See the LICENSE file in the repository root for the full license text.
+// project.skink — nearest-manifest discovery for project-mode compilation.
+module project
+
+import "std/fs"
+import "std/os"
+import "std/str"
+import "std/strconv"
+
+// Project describes the nearest skink.toml and the small subset of keys
+// consumed by baby-skink. Baby is false when the nearest manifest does not
+// contain a [baby-skink] section; that nearest file deliberately shadows any
+// parent manifest, because the manifest is the project boundary.
+pub struct Project {
+    Found:       bool
+    Baby:        bool
+    ManifestPath: string
+    Root:        string
+    Board:       string
+    Port:        string
+    Baud:        int
+    Entry:       string
+}
+
+// dirOf returns the directory portion of path, or "." when there is no
+// slash. Paths are POSIX-style on the Linux/macOS hosts baby-skink supports.
+fn dirOf(path: string) -> string {
+    idx := str.LastIndexOf(path, "/")
+    if idx < 0 {
+        return "."
+    }
+    if idx == 0 {
+        return "/"
+    }
+    return str.Substr(path, 0, idx)
+}
+
+// joinPath joins two POSIX path segments without producing a duplicate
+// separator.
+fn joinPath(a: string, b: string) -> string {
+    if str.Len(a) == 0 || str.Equal(a, ".") {
+        return b
+    }
+    if str.EndsWith(a, "/") {
+        return a + b
+    }
+    return a + "/" + b
+}
+
+// absDir converts a possibly relative directory to an absolute path using
+// the process working directory. It intentionally does not canonicalize
+// symlinks: the project root remains the path the user and tools selected.
+fn absDir(dir: string) -> string {
+    if str.StartsWith(dir, "/") {
+        return dir
+    }
+    cwd := os.Getwd()
+    if str.Len(cwd) == 0 {
+        return dir
+    }
+    if str.Len(dir) == 0 || str.Equal(dir, ".") {
+        return cwd
+    }
+    return joinPath(cwd, dir)
+}
+
+// stripComment removes a TOML '#' comment while respecting double-quoted
+// strings and backslash escapes.
+fn stripComment(line: string) -> string {
+    inQuotes := false
+    escaped := false
+    for i := 0; i < str.Len(line); i = i + 1 {
+        c := line[i]
+        if escaped {
+            escaped = false
+            continue
+        }
+        if c == 92 && inQuotes {
+            escaped = true
+            continue
+        }
+        if c == 34 {
+            inQuotes = !inQuotes
+            continue
+        }
+        if c == 35 && !inQuotes {
+            return str.Substr(line, 0, i)
+        }
+    }
+    return line
+}
+
+// unquoteString decodes the small TOML basic-string escape subset needed for
+// project metadata. ok is false when the value is not a complete quoted
+// string or contains an unterminated escape.
+fn unquoteString(v: string) -> (string, bool) {
+    n := str.Len(v)
+    if n < 2 || v[0] != 34 || v[n - 1] != 34 {
+        return "", false
+    }
+    body := str.Substr(v, 1, n - 2)
+    out := ""
+    escaped := false
+    for i := 0; i < str.Len(body); i = i + 1 {
+        c := body[i]
+        if !escaped {
+            if c == 92 {
+                escaped = true
+            } else {
+                out = str.Concat(out, str.Substr(body, i, 1))
+            }
+            continue
+        }
+        if c == 110 {
+            out = str.Concat(out, "\n")
+        } else if c == 116 {
+            out = str.Concat(out, "\t")
+        } else if c == 114 {
+            out = str.Concat(out, "\r")
+        } else if c == 34 {
+            out = str.Concat(out, "\"")
+        } else if c == 92 {
+            out = str.Concat(out, "\\")
+        } else {
+            // TOML has a larger escape vocabulary. Preserve unknown escapes
+            // literally rather than making unrelated future uses fatal here.
+            out = str.Concat(out, str.Substr(body, i, 1))
+        }
+        escaped = false
+    }
+    if escaped {
+        return "", false
+    }
+    return out, true
+}
+
+// parseLineKey splits one already-comment-stripped line into key and value.
+// ok is false when the line is not a simple key/value assignment.
+fn parseLineKey(line: string) -> (string, string, bool) {
+    eq := str.IndexOf(line, "=")
+    if eq < 0 {
+        return "", "", false
+    }
+    key := str.Trim(str.Substr(line, 0, eq))
+    value := str.Trim(str.Substr(line, eq + 1, str.Len(line) - eq - 1))
+    if str.Len(key) == 0 || str.Len(value) == 0 {
+        return "", "", false
+    }
+    return key, value, true
+}
+
+// Parse reads the baby-skink-relevant keys from manifest content. Unknown
+// keys and all unrelated sections are ignored so manifests can also contain
+// richer Scales/package-manager syntax that baby-skink does not consume.
+// The returned error is empty on success or uses "line N: ..." form.
+pub fn Parse(content: string) -> (Project, string) {
+    p := Project{}
+    section := ""
+    boardSeen := false
+    portSeen := false
+    baudSeen := false
+    entrySeen := false
+    lines := str.Split(content, "\n")
+    for i := 0; i < len(lines); i = i + 1 {
+        lineNo := i + 1
+        raw := str.Replace(lines[i], "\r", "")
+        line := str.Trim(stripComment(raw))
+        if str.Len(line) == 0 {
+            continue
+        }
+        if str.StartsWith(line, "[[") {
+            // Array-of-table sections are never the project marker. Keep the
+            // section non-empty so following keys are ignored.
+            section = "__array_table__"
+            continue
+        }
+        if str.StartsWith(line, "[") && str.EndsWith(line, "]") {
+            section = str.Trim(str.Substr(line, 1, str.Len(line) - 2))
+            if str.Equal(section, "baby-skink") {
+                p.Baby = true
+            }
+            continue
+        }
+
+        if !str.Equal(section, "baby-skink") && !str.Equal(section, "package") {
+            continue
+        }
+        key, value, ok := parseLineKey(line)
+        if !ok {
+            // Unknown or richer syntax inside these sections is ignored.
+            // Recognized keys below still receive strict validation.
+            continue
+        }
+        if str.Equal(section, "baby-skink") {
+            if str.Equal(key, "board") {
+                if boardSeen { return p, "line " + strconv.Itoa(lineNo) + ": duplicate key: board" }
+                text, uok := unquoteString(value)
+                if !uok { return p, "line " + strconv.Itoa(lineNo) + ": expected quoted string for key: board" }
+                boardSeen = true
+                p.Board = text
+            } else if str.Equal(key, "port") {
+                if portSeen { return p, "line " + strconv.Itoa(lineNo) + ": duplicate key: port" }
+                text, uok := unquoteString(value)
+                if !uok { return p, "line " + strconv.Itoa(lineNo) + ": expected quoted string for key: port" }
+                portSeen = true
+                p.Port = text
+            } else if str.Equal(key, "baud") {
+                if baudSeen { return p, "line " + strconv.Itoa(lineNo) + ": duplicate key: baud" }
+                n, nok := strconv.ParseInt(value)
+                if !nok || n <= 0 {
+                    return p, "line " + strconv.Itoa(lineNo) + ": expected positive integer for key: baud"
+                }
+                baudSeen = true
+                p.Baud = n
+            }
+        } else if str.Equal(section, "package") && str.Equal(key, "entry") {
+            if entrySeen { return p, "line " + strconv.Itoa(lineNo) + ": duplicate key: entry" }
+            text, uok := unquoteString(value)
+            if !uok { return p, "line " + strconv.Itoa(lineNo) + ": expected quoted string for key: entry" }
+            entrySeen = true
+            p.Entry = text
+        }
+    }
+    return p, ""
+}
+
+// Load reads and parses one manifest path. The project root is the directory
+// containing the manifest, even when the file has no [baby-skink] section.
+pub fn Load(path: string) -> (Project, string) {
+    p := Project{}
+    content, err := fs.ReadAll(path)
+    if err.message != "" {
+        return p, "cannot read " + path
+    }
+    p, parseErr := Parse(content)
+    if str.Len(parseErr) > 0 {
+        return p, path + ": " + parseErr
+    }
+    p.Found = true
+    p.ManifestPath = path
+    p.Root = dirOf(path)
+    return p, ""
+}
+
+// Find walks upward from startDir and loads the nearest skink.toml. The
+// search deliberately stops at the first manifest even when that manifest is
+// host-only: a closer project declaration must shadow any parent toolchain.
+pub fn Find(startDir: string) -> (Project, string) {
+    cur := absDir(startDir)
+    for {
+        path := joinPath(cur, "skink.toml")
+        if fs.IsFile(path) {
+            return Load(path)
+        }
+        parent := dirOf(cur)
+        if str.Equal(parent, cur) {
+            break
+        }
+        cur = parent
+    }
+    return Project{}, ""
+}
